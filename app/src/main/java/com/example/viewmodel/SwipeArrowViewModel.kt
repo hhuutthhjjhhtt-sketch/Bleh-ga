@@ -167,7 +167,9 @@ class SwipeArrowViewModel(
     ) { cloud, guests, active ->
         val merged = LinkedHashMap<String, LeaderboardEntry>()
         cloud.forEach { merged[it.usernameLower] = it }
-        guests.forEach { if (!merged.containsKey(it.usernameLower)) merged[it.usernameLower] = it }
+        guests.forEach { g ->
+            if (!merged.containsKey(g.usernameLower)) merged[g.usernameLower] = g
+        }
         if (active != null) merged[active.usernameLower] = active
         merged.values.toList()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -291,6 +293,38 @@ class SwipeArrowViewModel(
             viewModelScope.launch {
                 repository.updateMatchRoomEvent(activeRoom.id, event)
             }
+        }
+    }
+
+    fun savePendingEmailForLink(email: String) {
+        viewModelScope.launch {
+            localStore.savePendingEmailForLink(email)
+        }
+    }
+
+    fun tryCompleteIncomingEmailLink(
+        context: android.content.Context,
+        incomingLink: String?
+    ) {
+        if (incomingLink.isNullOrBlank()) return
+        if (!Firebase.auth.isSignInWithEmailLink(incomingLink)) return
+        viewModelScope.launch {
+            val savedEmail = localStore.getPendingEmailForLink()
+            if (savedEmail.isNullOrBlank()) {
+                _authError.value = "Enter your Gmail above and paste this verification link to finish signing in."
+                return@launch
+            }
+            com.example.auth.GoogleAuthHelper.verifyGmailCodeAndSignIn(
+                context = context,
+                rawEmail = savedEmail,
+                rawCodeOrLink = incomingLink,
+                onAuthSuccess = {
+                    viewModelScope.launch { localStore.savePendingEmailForLink(null) }
+                    onFirebaseUserChanged(Firebase.auth.currentUser)
+                },
+                onError = { err -> _authError.value = err },
+                scope = viewModelScope
+            )
         }
     }
 

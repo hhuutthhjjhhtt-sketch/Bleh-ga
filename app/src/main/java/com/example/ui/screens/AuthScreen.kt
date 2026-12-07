@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.auth.GoogleAuthHelper
@@ -59,6 +63,7 @@ import com.example.ui.components.ArrowMazeBoardView
 import com.example.ui.theme.CoralTitle
 import com.example.ui.theme.DemonCrimson
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.EmeraldVictory
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -70,6 +75,7 @@ fun AuthScreen(
     authError: String?,
     onClearError: () -> Unit,
     onGoogleAuthSuccess: () -> Unit,
+    onSavePendingEmail: (String) -> Unit,
     onPlayAsGuest: (String) -> Unit,
     onSwitchGuest: (String) -> Unit,
     onOpenLanguageQuickPicker: () -> Unit
@@ -81,6 +87,14 @@ fun AuthScreen(
     var guestName by remember { mutableStateOf("") }
     var googleLoading by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    // Gmail -> Send Code -> Enter Code -> Sign In (Multi-Player Cloud Account)
+    var gmailAddress by remember { mutableStateOf("") }
+    var gmailCode by remember { mutableStateOf("") }
+    var gmailCodeSent by remember { mutableStateOf(false) }
+    var gmailLoading by remember { mutableStateOf(false) }
+    var gmailStatusMsg by remember { mutableStateOf<String?>(null) }
+    var gmailError by remember { mutableStateOf<String?>(null) }
 
     val displayError = authError ?: localError
     val previewMaze = remember { ArrowMazeGenerator.generateSolvableMaze(1L, DifficultyTier.EASY, seed = 77L) }
@@ -159,7 +173,7 @@ fun AuthScreen(
                         onAuthCancelled = { googleLoading = false }
                     )
                 },
-                enabled = !googleLoading,
+                enabled = !googleLoading && !gmailLoading,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = Color.White),
                 modifier = Modifier
@@ -176,11 +190,160 @@ fun AuthScreen(
                 }
             }
 
-            Text(
-                text = "Sign up with Google to join Online Multi-Player (2–6 screens) & sync global leaderboards. Guest mode is for solo & offline split practice.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // Sign In / Sign Up with Gmail Verification Code (Multi-Player Enabled)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Email, contentDescription = null, tint = EmeraldVictory)
+                        Text(
+                            text = "Sign In / Sign Up with Gmail Code",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Enter your Gmail, press Next to receive a code/link in your email, enter it below & press Sign In to unlock Online Multi-Player.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = gmailAddress,
+                        onValueChange = {
+                            gmailAddress = it
+                            gmailError = null
+                        },
+                        enabled = !gmailCodeSent && !gmailLoading,
+                        label = { Text("Gmail address (e.g. you@gmail.com)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("gmail_email_input")
+                    )
+
+                    if (!gmailCodeSent) {
+                        Button(
+                            onClick = {
+                                gmailError = null
+                                gmailStatusMsg = null
+                                gmailLoading = true
+                                GoogleAuthHelper.sendGmailSignInCode(
+                                    context = context,
+                                    rawEmail = gmailAddress,
+                                    onCodeSent = { cleanEmail ->
+                                        gmailLoading = false
+                                        gmailAddress = cleanEmail
+                                        gmailCodeSent = true
+                                        onSavePendingEmail(cleanEmail)
+                                        gmailStatusMsg = "Verification email sent to $cleanEmail! Check Inbox or Spam, paste the code or link below, then tap Sign In."
+                                    },
+                                    onError = { errMsg ->
+                                        gmailLoading = false
+                                        gmailError = errMsg
+                                    },
+                                    scope = scope
+                                )
+                            },
+                            enabled = !gmailLoading && gmailAddress.isNotBlank(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldVictory, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("gmail_next_button")
+                        ) {
+                            if (gmailLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                            } else {
+                                Text("Next • Send Code to Gmail", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        gmailStatusMsg?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldVictory,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        OutlinedTextField(
+                            value = gmailCode,
+                            onValueChange = {
+                                gmailCode = it
+                                gmailError = null
+                            },
+                            enabled = !gmailLoading,
+                            label = { Text("Enter email code or sign-in link") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("gmail_code_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    gmailError = null
+                                    gmailLoading = true
+                                    GoogleAuthHelper.verifyGmailCodeAndSignIn(
+                                        context = context,
+                                        rawEmail = gmailAddress,
+                                        rawCodeOrLink = gmailCode,
+                                        onAuthSuccess = {
+                                            gmailLoading = false
+                                            onGoogleAuthSuccess()
+                                        },
+                                        onError = { errMsg ->
+                                            gmailLoading = false
+                                            gmailError = errMsg
+                                        },
+                                        scope = scope
+                                    )
+                                },
+                                enabled = !gmailLoading && gmailCode.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldVictory, contentColor = Color.White),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("gmail_verify_signin_button")
+                            ) {
+                                if (gmailLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                                } else {
+                                    Text("Sign In", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    gmailCodeSent = false
+                                    gmailCode = ""
+                                    gmailStatusMsg = null
+                                    gmailError = null
+                                },
+                                enabled = !gmailLoading
+                            ) {
+                                Text("Change")
+                            }
+                        }
+                    }
+
+                    gmailError?.let { err ->
+                        Text(
+                            text = err,
+                            color = DemonCrimson,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("gmail_error_text")
+                        )
+                    }
+                }
+            }
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),

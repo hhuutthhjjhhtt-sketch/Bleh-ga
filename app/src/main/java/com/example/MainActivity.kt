@@ -50,18 +50,25 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
+import android.content.Intent
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            SwipeArrowAppRoot()
+            SwipeArrowAppRoot(initialLink = intent?.dataString)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 }
 
 @Composable
-fun SwipeArrowAppRoot() {
+fun SwipeArrowAppRoot(initialLink: String? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -94,6 +101,10 @@ fun SwipeArrowAppRoot() {
         onDispose {
             Firebase.auth.removeAuthStateListener(authListener)
         }
+    }
+
+    LaunchedEffect(initialLink) {
+        viewModel.tryCompleteIncomingEmailLink(context, initialLink)
     }
 
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
@@ -157,6 +168,7 @@ fun SwipeArrowAppRoot() {
                             authError = authError,
                             onClearError = viewModel::clearAuthError,
                             onGoogleAuthSuccess = { viewModel.onFirebaseUserChanged(Firebase.auth.currentUser) },
+                            onSavePendingEmail = viewModel::savePendingEmailForLink,
                             onPlayAsGuest = { name ->
                                 viewModel.enterAsGuest(
                                     rawName = name,

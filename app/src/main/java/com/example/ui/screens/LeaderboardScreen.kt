@@ -59,6 +59,12 @@ enum class LeaderboardMetric(val label: String, val selector: (LeaderboardEntry)
     WINS("Match Wins", { it.matchWins })
 }
 
+enum class LeaderboardAccountFilter(val label: String) {
+    ALL("All Players"),
+    CLOUD("Google / Gmail"),
+    GUEST("Guests")
+}
+
 @Composable
 fun LeaderboardScreen(
     strings: AppStrings,
@@ -69,14 +75,30 @@ fun LeaderboardScreen(
 ) {
     var selectedMetric by remember { mutableStateOf(LeaderboardMetric.HIGH_SCORE) }
     var countryOnly by remember { mutableStateOf(false) }
+    var accountFilter by remember { mutableStateOf(LeaderboardAccountFilter.ALL) }
 
     BackHandler { onBack() }
 
-    val sortedEntries = remember(entries, selectedMetric, countryOnly, myCountryCode) {
+    val sortedEntries = remember(entries, selectedMetric, countryOnly, accountFilter, myCountryCode) {
         entries
-            .filter { !countryOnly || it.countryCode.equals(myCountryCode, ignoreCase = true) }
-            .sortedByDescending { selectedMetric.selector(it) }
+            .filter { entry ->
+                val matchesCountry = !countryOnly || entry.countryCode.equals(myCountryCode, ignoreCase = true)
+                val matchesAccount = when (accountFilter) {
+                    LeaderboardAccountFilter.ALL -> true
+                    LeaderboardAccountFilter.CLOUD -> entry.accountType != "guest"
+                    LeaderboardAccountFilter.GUEST -> entry.accountType == "guest"
+                }
+                matchesCountry && matchesAccount
+            }
+            .sortedWith(
+                compareByDescending<LeaderboardEntry> { selectedMetric.selector(it) }
+                    .thenByDescending { it.level }
+                    .thenBy { it.usernameLower }
+            )
     }
+
+    val guestCount = remember(entries) { entries.count { it.accountType == "guest" } }
+    val cloudCount = remember(entries) { entries.count { it.accountType != "guest" } }
 
     Column(
         modifier = Modifier
@@ -89,7 +111,7 @@ fun LeaderboardScreen(
     ) {
         Column(
             modifier = Modifier.widthIn(max = 700.dp).fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) {
@@ -97,7 +119,11 @@ fun LeaderboardScreen(
                 }
                 Column {
                     Text(strings.leaderboards, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(strings.noBotsRealPlayers, style = MaterialTheme.typography.bodyMedium, color = NeonCyan)
+                    Text(
+                        text = "${entries.size} Real Players ($cloudCount Cloud • $guestCount Guests • 0-Score Included)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonCyan
+                    )
                 }
             }
 
@@ -115,8 +141,11 @@ fun LeaderboardScreen(
                 }
             }
 
-            // Region Filter
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Region + Account Filter (All / Google+Gmail / Guests)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FilterChip(
                     selected = !countryOnly,
                     onClick = { countryOnly = false },
@@ -128,6 +157,13 @@ fun LeaderboardScreen(
                     onClick = { countryOnly = true },
                     label = { Text("${CountryRegistry.countryCodeToFlag(myCountryCode)} $myCountryCode Only") }
                 )
+                LeaderboardAccountFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = accountFilter == filter,
+                        onClick = { accountFilter = filter },
+                        label = { Text(filter.label) }
+                    )
+                }
             }
 
             if (sortedEntries.isEmpty()) {
@@ -137,7 +173,7 @@ fun LeaderboardScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No real players recorded in this view yet. Play a run or sign in with Google to appear globally!",
+                        text = "No players in this filter yet. Switch to All Players or play as Guest / Google / Gmail!",
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(20.dp)
                     )
@@ -149,6 +185,7 @@ fun LeaderboardScreen(
                 ) {
                     itemsIndexed(sortedEntries, key = { idx, item -> "${item.id}_${item.usernameLower}_$idx" }) { index, entry ->
                         val isMe = entry.userId == myUserId
+                        val isGuest = entry.accountType == "guest"
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isMe) NeonCyan.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant
@@ -184,9 +221,21 @@ fun LeaderboardScreen(
                                         ) {
                                             Text(entry.username, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                             RoleBadgePill(entry.playerRole)
+                                            Surface(
+                                                color = if (isGuest) MaterialTheme.colorScheme.secondaryContainer else NeonCyan.copy(alpha = 0.18f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isGuest) "GUEST" else "CLOUD",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isGuest) MaterialTheme.colorScheme.onSecondaryContainer else NeonCyan,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                         Text(
-                                            text = "Lv.${entry.level} • ${entry.badges.size} Badges • ${entry.accountType.uppercase()}",
+                                            text = "Lv.${entry.level} • ${entry.badges.size} Badges • ${entry.countryCode}",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

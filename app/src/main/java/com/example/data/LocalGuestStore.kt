@@ -41,6 +41,7 @@ class LocalGuestStore(private val context: Context) {
         val CUSTOM_BADGES_JSON = stringPreferencesKey("custom_badges_json")
         val LAST_DAILY_DAY = longPreferencesKey("guest_last_daily_day")
         val DAILY_STREAK = longPreferencesKey("guest_daily_streak")
+        val PENDING_EMAIL_LINK = stringPreferencesKey("pending_email_link")
     }
 
     val settingsFlow: Flow<LocalSettings> = context.swipeArrowDataStore.data.map { prefs ->
@@ -167,6 +168,18 @@ class LocalGuestStore(private val context: Context) {
         context.swipeArrowDataStore.edit { prefs ->
             prefs[Keys.LAST_DAILY_DAY] = lastDay
             prefs[Keys.DAILY_STREAK] = streak
+        }
+    }
+
+    suspend fun getPendingEmailForLink(): String? {
+        val prefs = context.swipeArrowDataStore.data.first()
+        return prefs[Keys.PENDING_EMAIL_LINK]
+    }
+
+    suspend fun savePendingEmailForLink(email: String?) {
+        context.swipeArrowDataStore.edit { prefs ->
+            if (email.isNullOrBlank()) prefs.remove(Keys.PENDING_EMAIL_LINK)
+            else prefs[Keys.PENDING_EMAIL_LINK] = email.trim()
         }
     }
 
