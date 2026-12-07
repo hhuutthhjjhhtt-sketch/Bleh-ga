@@ -1,0 +1,153 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private user account preferences, language, country, and daily streak metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "email": { "type": "string", "description": "Optional Google account email (private)." },
+        "username": { "type": "string", "description": "Display handle chosen by the player." },
+        "usernameLower": { "type": "string", "description": "Lowercase unique handle." },
+        "preferredLanguage": { "type": "string", "description": "ISO language code." },
+        "countryCode": { "type": "string", "description": "ISO 2-letter country code." },
+        "soundEnabled": { "type": "boolean" },
+        "hapticsEnabled": { "type": "boolean" },
+        "lastDailyClaimDay": { "type": "integer" },
+        "dailyStreak": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "username", "usernameLower", "preferredLanguage", "countryCode", "soundEnabled", "hapticsEnabled", "lastDailyClaimDay", "dailyStreak", "createdAt", "updatedAt"]
+    },
+    "UsernameLock": {
+      "title": "UsernameLock",
+      "description": "Global uniqueness registry mapping lowercase usernames to owner UID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "username": { "type": "string" },
+        "accountType": { "type": "string", "enum": ["google", "guest"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "username", "accountType", "createdAt"]
+    },
+    "StaffRole": {
+      "title": "StaffRole",
+      "description": "Authoritative RBAC role record for Owner, Co-Owner, and Admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "CO_OWNER", "ADMIN", "PLAYER"] },
+        "grantedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "usernameLower", "role", "grantedByUid", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public real-player stats, currencies, skins, badges, and leaderboard metrics (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "accountType": { "type": "string", "enum": ["google", "guest"] },
+        "role": { "type": "string", "enum": ["OWNER", "CO_OWNER", "ADMIN", "PLAYER"] },
+        "level": { "type": "integer" },
+        "money": { "type": "integer" },
+        "diamond": { "type": "integer" },
+        "rainbow": { "type": "integer" },
+        "voidCrystals": { "type": "integer" },
+        "amethyst": { "type": "integer" },
+        "celestial": { "type": "integer" },
+        "highScore": { "type": "integer" },
+        "bestCombo": { "type": "integer" },
+        "matchWins": { "type": "integer" },
+        "arrowsSwiped": { "type": "integer" },
+        "countryCode": { "type": "string" },
+        "equippedSkin": { "type": "string" },
+        "unlockedSkins": { "type": "array" },
+        "badges": { "type": "array" },
+        "achievements": { "type": "array" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "usernameLower", "accountType", "role", "level", "money", "diamond", "rainbow", "voidCrystals", "amethyst", "celestial", "highScore", "bestCombo", "matchWins", "arrowsSwiped", "countryCode", "equippedSkin", "unlockedSkins", "badges", "achievements", "isPublic", "createdAt", "updatedAt"]
+    },
+    "CustomBadge": {
+      "title": "CustomBadge",
+      "description": "Custom or auto-awarded badge created by Owner/Co-Owner/Admin.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "imageData": { "type": "string" },
+        "autoTrigger": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "iconKey", "autoTrigger", "createdByUid", "isActive", "createdAt", "updatedAt"]
+    },
+    "MatchRoom": {
+      "title": "MatchRoom",
+      "description": "Online 1v1 Swipe Arrow match lobby and live score state.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostLevel": { "type": "integer" },
+        "hostRole": { "type": "string", "enum": ["OWNER", "CO_OWNER", "ADMIN", "PLAYER"] },
+        "hostBadges": { "type": "array" },
+        "guestUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "guestLevel": { "type": "integer" },
+        "guestRole": { "type": "string", "enum": ["OWNER", "CO_OWNER", "ADMIN", "PLAYER"] },
+        "guestBadges": { "type": "array" },
+        "memberUids": { "type": "array" },
+        "difficulty": { "type": "string" },
+        "startLevel": { "type": "integer" },
+        "status": { "type": "string", "enum": ["WAITING", "PLAYING", "FINISHED"] },
+        "hostScore": { "type": "integer" },
+        "guestScore": { "type": "integer" },
+        "winnerUid": { "type": "string" },
+        "seed": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "hostLevel", "hostRole", "hostBadges", "memberUids", "difficulty", "startLevel", "status", "hostScore", "guestScore", "seed", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private per-user preferences and PII."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameLock" },
+      "description": "Global unique username locks."
+    },
+    "/staff_roles/{targetUid}": {
+      "schema": { "$ref": "#/entities/StaffRole" },
+      "description": "Trusted Owner, Co-Owner, and Admin role assignments."
+    },
+    "/leaderboard_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public real-player leaderboard and profile stats."
+    },
+    "/custom_badges/{badgeId}": {
+      "schema": { "$ref": "#/entities/CustomBadge" },
+      "description": "Custom badges and auto-grant rules."
+    },
+    "/match_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MatchRoom" },
+      "description": "Online 1v1 match rooms."
+    }
+  }
+}

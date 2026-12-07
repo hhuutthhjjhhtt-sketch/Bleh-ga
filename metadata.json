@@ -1,0 +1,6 @@
+{
+  "name": "Swipe Arrow",
+  "description": "Competitive arcade arrow-swiping game with escalating levels, rare multipliers, 2-screen matches, real-player global leaderboards, shop, and custom badges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

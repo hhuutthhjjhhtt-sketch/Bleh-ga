@@ -1,0 +1,1087 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.ArcadeFeedback
+import com.example.data.GameRepository
+import com.example.data.LocalGuestStore
+import com.example.data.LocalSettings
+import com.example.model.AchievementCatalog
+import com.example.model.ArrowMazeBoard
+import com.example.model.ArrowMazeGenerator
+import com.example.model.ArrowRarity
+import com.example.model.CurrencyTier
+import com.example.model.CustomBadge
+import com.example.model.DailyRewardCatalog
+import com.example.model.DifficultyTier
+import com.example.model.LeaderboardEntry
+import com.example.model.MatchRoom
+import com.example.model.MazeArrow
+import com.example.model.PlayerRole
+import com.example.model.SkinCatalog
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.max
+import kotlin.random.Random
+
+enum class AppScreen {
+    AUTH,
+    GOOGLE_HANDLE_PICKER,
+    HOME,
+    PLAY_LEVELS,
+    PLAY_MATCH_SETUP,
+    PLAY_MATCH_LOCAL_DUEL,
+    PLAY_MATCH_ONLINE_ARENA,
+    LEADERBOARDS,
+    SHOP_EXCHANGE,
+    SETTINGS,
+    OWNER_COMMANDS
+}
+
+data class LevelsGameState(
+    val isPlaying: Boolean = false,
+    val isPaused: Boolean = false,
+    val isGameOver: Boolean = false,
+    val currentLevel: Long = 1L,
+    val difficulty: DifficultyTier = DifficultyTier.EASY,
+    val board: ArrowMazeBoard = ArrowMazeBoard(4, emptyList(), 0),
+    val slidingArrow: MazeArrow? = null,
+    val blockedArrowId: Int? = null,
+    val score: Long = 0L,
+    val combo: Int = 0,
+    val bestRunCombo: Int = 0,
+    val lives: Int = 3,
+    val earnedMoney: Long = 0L,
+    val speedLabel: String = "1.0x",
+    val levelTimeRemainingSec: Int = 25,
+    val levelTimeMaxSec: Int = 25,
+    val lastFeedback: String? = null,
+    val forcedRarity: ArrowRarity? = null
+)
+
+data class SplitPlayerState(
+    val name: String,
+    val board: ArrowMazeBoard = ArrowMazeBoard(4, emptyList(), 0),
+    val slidingArrow: MazeArrow? = null,
+    val blockedArrowId: Int? = null,
+    val score: Long = 0L,
+    val combo: Int = 0
+)
+
+data class LocalDuelState(
+    val difficulty: DifficultyTier = DifficultyTier.EASY,
+    val startLevel: Long = 1L,
+    val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
+    val isFinished: Boolean = false,
+    val timeRemainingSec: Int = 60,
+    val player1: SplitPlayerState = SplitPlayerState("Player 1"),
+    val player2: SplitPlayerState = SplitPlayerState("Player 2"),
+    val winnerText: String? = null
+)
+
+class SwipeArrowViewModel(
+    private val repository: GameRepository,
+    private val localStore: LocalGuestStore,
+    private val feedback: ArcadeFeedback
+) : ViewModel() {
+
+    private val _currentScreen = MutableStateFlow(AppScreen.AUTH)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _activeProfile = MutableStateFlow<LeaderboardEntry?>(null)
+    val activeProfile: StateFlow<LeaderboardEntry?> = _activeProfile.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _isGoogleSignedIn = MutableStateFlow(false)
+    val isGoogleSignedIn: StateFlow<Boolean> = _isGoogleSignedIn.asStateFlow()
+
+    private val _dailyClaimInfo = MutableStateFlow(0L to 0L)
+    val dailyClaimInfo: StateFlow<Pair<Long, Long>> = _dailyClaimInfo.asStateFlow()
+
+    val settings: StateFlow<LocalSettings> = localStore.settingsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        LocalSettings()
+    )
+
+    private val _cloudLeaderboard = MutableStateFlow<List<LeaderboardEntry>>(emptyList())
+    private val _cloudBadges = MutableStateFlow<List<CustomBadge>>(emptyList())
+    private val _openMatchRooms = MutableStateFlow<List<MatchRoom>>(emptyList())
+    val openMatchRooms: StateFlow<List<MatchRoom>> = _openMatchRooms.asStateFlow()
+
+    private val _activeOnlineRoom = MutableStateFlow<MatchRoom?>(null)
+    val activeOnlineRoom: StateFlow<MatchRoom?> = _activeOnlineRoom.asStateFlow()
+
+    val allPlayersDirectory: StateFlow<List<LeaderboardEntry>> = combine(
+        _cloudLeaderboard,
+        localStore.observeGuestProfiles()
+    ) { cloud, guests ->
+        val merged = LinkedHashMap<String, LeaderboardEntry>()
+        cloud.forEach { merged[it.usernameLower] = it }
+        guests.forEach { g ->
+            if (!merged.containsKey(g.usernameLower)) merged[g.usernameLower] = g
+        }
+        merged.values.toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val realGlobalLeaderboard: StateFlow<List<LeaderboardEntry>> = combine(
+        _cloudLeaderboard,
+        localStore.observeGuestProfiles(),
+        _activeProfile
+    ) { cloud, guests, active ->
+        val merged = LinkedHashMap<String, LeaderboardEntry>()
+        cloud.forEach { merged[it.usernameLower] = it }
+        guests.forEach { if (!merged.containsKey(it.usernameLower)) merged[it.usernameLower] = it }
+        if (active != null) merged[active.usernameLower] = active
+        merged.values.toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val customBadges: StateFlow<List<CustomBadge>> = combine(
+        _cloudBadges,
+        localStore.observeLocalCustomBadges()
+    ) { cloud, local ->
+        val merged = LinkedHashMap<String, CustomBadge>()
+        local.forEach { merged[it.id] = it }
+        cloud.forEach { merged[it.id] = it }
+        merged.values.toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _levelsState = MutableStateFlow(LevelsGameState())
+    val levelsState: StateFlow<LevelsGameState> = _levelsState.asStateFlow()
+
+    private val _duelState = MutableStateFlow(LocalDuelState())
+    val duelState: StateFlow<LocalDuelState> = _duelState.asStateFlow()
+
+    private val _selectedDifficulty = MutableStateFlow(DifficultyTier.EASY)
+    val selectedDifficulty: StateFlow<DifficultyTier> = _selectedDifficulty.asStateFlow()
+
+    private val _selectedMatchLevel = MutableStateFlow(1L)
+    val selectedMatchLevel: StateFlow<Long> = _selectedMatchLevel.asStateFlow()
+
+    private var cloudListenersJob: Job? = null
+    private var onlineRoomJob: Job? = null
+    private var levelsTimerJob: Job? = null
+    private var duelTimerJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val guestName = localStore.activeGuestNameFlow.first()
+            if (!guestName.isNullOrBlank() && !_isGoogleSignedIn.value) {
+                val existingGuest = localStore.loginExistingGuest(guestName)
+                if (existingGuest != null) {
+                    _activeProfile.value = existingGuest
+                    _dailyClaimInfo.value = localStore.getGuestDailyInfo()
+                    _currentScreen.value = AppScreen.HOME
+                }
+            }
+        }
+    }
+
+    fun onFirebaseUserChanged(user: FirebaseUser?) {
+        if (user == null) {
+            _isGoogleSignedIn.value = false
+            stopCloudListeners()
+            if (_activeProfile.value?.accountType == "google") {
+                _activeProfile.value = null
+                _currentScreen.value = AppScreen.AUTH
+            }
+        } else {
+            _isGoogleSignedIn.value = true
+            startCloudListeners()
+            viewModelScope.launch {
+                val res = repository.getMyLeaderboardEntry()
+                val entry = res.getOrNull()
+                val isOwnerEmail = user.isEmailVerified && user.email.equals("hhuutthhjjhhtt@gmail.com", ignoreCase = true)
+                if (entry != null) {
+                    _activeProfile.value = if (isOwnerEmail && entry.playerRole != PlayerRole.OWNER) {
+                        entry.copy(role = PlayerRole.OWNER.name)
+                    } else {
+                        entry
+                    }
+                    _currentScreen.value = AppScreen.HOME
+                } else {
+                    _currentScreen.value = AppScreen.GOOGLE_HANDLE_PICKER
+                }
+            }
+        }
+    }
+
+    private fun startCloudListeners() {
+        cloudListenersJob?.cancel()
+        cloudListenersJob = viewModelScope.launch {
+            launch {
+                repository.observeLeaderboard()
+                    .catch { err ->
+                        val fsErr = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                        if (fsErr == null && err is CancellationException) throw err
+                        Log.w("SwipeVM", "Leaderboard stream warning: ${fsErr?.message ?: err.message}")
+                    }
+                    .collect { list ->
+                        _cloudLeaderboard.value = list
+                        val currentId = _activeProfile.value?.id
+                        if (!currentId.isNullOrBlank()) {
+                            list.firstOrNull { it.id == currentId }?.let { _activeProfile.value = it }
+                        }
+                    }
+            }
+            launch {
+                repository.observeCustomBadges()
+                    .catch { err ->
+                        val fsErr = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                        if (fsErr == null && err is CancellationException) throw err
+                    }
+                    .collect { _cloudBadges.value = it }
+            }
+            launch {
+                repository.observeOpenMatchRooms()
+                    .catch { err ->
+                        val fsErr = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                        if (fsErr == null && err is CancellationException) throw err
+                    }
+                    .collect { _openMatchRooms.value = it }
+            }
+            launch {
+                repository.observeMyPrivateProfile()
+                    .catch { err ->
+                        val fsErr = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                        if (fsErr == null && err is CancellationException) throw err
+                    }
+                    .collect { priv ->
+                        if (priv != null) {
+                            _dailyClaimInfo.value = priv.lastDailyClaimDay to priv.dailyStreak
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun stopCloudListeners() {
+        cloudListenersJob?.cancel()
+        cloudListenersJob = null
+        onlineRoomJob?.cancel()
+        onlineRoomJob = null
+        _cloudLeaderboard.value = emptyList()
+        _cloudBadges.value = emptyList()
+        _openMatchRooms.value = emptyList()
+    }
+
+    fun clearAuthError() { _authError.value = null }
+    fun clearStatusBanner() { _statusBanner.value = null }
+
+    private fun isValidHandle(name: String): Boolean {
+        val clean = name.trim()
+        return clean.length in 2..24 && clean.matches(Regex("^[a-zA-Z0-9_\\-]+$"))
+    }
+
+    fun submitGooglePlayerHandle(rawName: String, duplicateErrMsg: String, invalidErrMsg: String) {
+        val clean = rawName.trim()
+        if (!isValidHandle(clean)) {
+            _authError.value = invalidErrMsg
+            return
+        }
+        viewModelScope.launch {
+            val avail = repository.isUsernameAvailable(clean)
+            if (avail.getOrNull() == false) {
+                _authError.value = duplicateErrMsg
+                return@launch
+            }
+            val currentSettings = settings.value
+            val reg = repository.registerGooglePlayerProfile(clean, currentSettings.countryCode, currentSettings.languageCode)
+            reg.onSuccess { entry ->
+                _authError.value = null
+                _activeProfile.value = entry
+                _currentScreen.value = AppScreen.HOME
+            }.onFailure { err ->
+                _authError.value = if (err.message == "DUPLICATE_NAME") duplicateErrMsg else (err.localizedMessage ?: "Registration failed")
+            }
+        }
+    }
+
+    fun enterAsGuest(
+        rawName: String,
+        duplicateErrMsg: String,
+        anotherUserErrMsg: String,
+        invalidErrMsg: String
+    ) {
+        val clean = rawName.trim()
+        if (!isValidHandle(clean)) {
+            _authError.value = invalidErrMsg
+            return
+        }
+        viewModelScope.launch {
+            val lower = clean.lowercase()
+            val currentCountry = settings.value.countryCode
+            val cloudMatch = _cloudLeaderboard.value.firstOrNull { it.usernameLower == lower }
+            if (cloudMatch != null) {
+                _authError.value = if (!cloudMatch.countryCode.equals(currentCountry, ignoreCase = true)) {
+                    anotherUserErrMsg
+                } else {
+                    duplicateErrMsg
+                }
+                return@launch
+            }
+            val res = localStore.registerGuest(clean, currentCountry)
+            res.onSuccess { guestEntry ->
+                _authError.value = null
+                _activeProfile.value = guestEntry
+                _dailyClaimInfo.value = localStore.getGuestDailyInfo()
+                _currentScreen.value = AppScreen.HOME
+            }.onFailure { err ->
+                _authError.value = if (err.message == "DIFFERENT_COUNTRY") anotherUserErrMsg else duplicateErrMsg
+            }
+        }
+    }
+
+    fun switchGuestAccount(usernameLower: String, anotherUserErrMsg: String) {
+        viewModelScope.launch {
+            val res = localStore.switchGuestWithCountryCheck(usernameLower, settings.value.countryCode)
+            res.onSuccess { entry ->
+                _authError.value = null
+                _activeProfile.value = entry
+                _dailyClaimInfo.value = localStore.getGuestDailyInfo()
+                _currentScreen.value = AppScreen.HOME
+            }.onFailure { err ->
+                if (err.message == "DIFFERENT_COUNTRY") {
+                    _authError.value = anotherUserErrMsg
+                }
+            }
+        }
+    }
+
+    fun logoutGuest() {
+        stopAllGameLoops()
+        viewModelScope.launch {
+            localStore.setActiveGuestName(null)
+            _activeProfile.value = null
+            _currentScreen.value = AppScreen.AUTH
+        }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        if (screen != AppScreen.PLAY_LEVELS) levelsTimerJob?.cancel()
+        if (screen != AppScreen.PLAY_MATCH_LOCAL_DUEL) duelTimerJob?.cancel()
+        _currentScreen.value = screen
+    }
+
+    // --- SETTINGS ---
+    fun updateLanguage(code: String) {
+        viewModelScope.launch {
+            val updated = settings.value.copy(languageCode = code)
+            localStore.saveSettings(updated)
+            if (_isGoogleSignedIn.value) {
+                repository.updatePrivateSettings(updated.languageCode, updated.countryCode, updated.soundEnabled, updated.hapticsEnabled)
+            }
+        }
+    }
+
+    fun updateCountry(countryCode: String) {
+        viewModelScope.launch {
+            val updated = settings.value.copy(countryCode = countryCode.uppercase())
+            localStore.saveSettings(updated)
+            _activeProfile.value?.let { persistProfileUpdate(it.copy(countryCode = updated.countryCode)) }
+            if (_isGoogleSignedIn.value) {
+                repository.updatePrivateSettings(updated.languageCode, updated.countryCode, updated.soundEnabled, updated.hapticsEnabled)
+            }
+        }
+    }
+
+    fun updateSound(enabled: Boolean) {
+        viewModelScope.launch { localStore.saveSettings(settings.value.copy(soundEnabled = enabled)) }
+    }
+
+    fun updateHaptics(enabled: Boolean) {
+        viewModelScope.launch { localStore.saveSettings(settings.value.copy(hapticsEnabled = enabled)) }
+    }
+
+    fun updateDarkTheme(enabled: Boolean) {
+        viewModelScope.launch { localStore.saveSettings(settings.value.copy(darkTheme = enabled)) }
+    }
+
+    fun updateSensitivity(sens: Float) {
+        viewModelScope.launch { localStore.saveSettings(settings.value.copy(swipeSensitivity = sens.coerceIn(0.5f, 2.0f))) }
+    }
+
+    // --- ARROW MAZE LEVELS MODE ---
+    fun startLevelsMode() {
+        val profile = _activeProfile.value ?: return
+        stopAllGameLoops()
+        val startLvl = profile.level.coerceAtLeast(1L)
+        loadMazeForLevel(startLvl, resetScore = true)
+        _currentScreen.value = AppScreen.PLAY_LEVELS
+        startLevelsTimer()
+    }
+
+    private fun loadMazeForLevel(lvl: Long, resetScore: Boolean, preserveTimer: Boolean = false) {
+        val forced = _levelsState.value.forcedRarity
+        val diff = ArrowMazeGenerator.difficultyForLevel(lvl)
+        val board = ArrowMazeGenerator.generateSolvableMaze(lvl, diff, forced)
+        val timeBudget = ArrowMazeGenerator.computeTimeBudgetSeconds(lvl, diff, board.arrows.size)
+        _levelsState.update { prev ->
+            LevelsGameState(
+                isPlaying = true,
+                isPaused = false,
+                isGameOver = false,
+                currentLevel = lvl,
+                difficulty = diff,
+                board = board,
+                slidingArrow = null,
+                blockedArrowId = null,
+                score = if (resetScore) 0L else prev.score,
+                combo = if (resetScore) 0 else prev.combo,
+                bestRunCombo = if (resetScore) 0 else prev.bestRunCombo,
+                lives = if (resetScore || !preserveTimer) 3 else prev.lives,
+                earnedMoney = if (resetScore) 0L else prev.earnedMoney,
+                speedLabel = String.format("%.1fx", 1.0 + (lvl - 1) * 0.15),
+                levelTimeRemainingSec = if (preserveTimer) prev.levelTimeRemainingSec else timeBudget,
+                levelTimeMaxSec = if (preserveTimer) prev.levelTimeMaxSec else timeBudget,
+                lastFeedback = if (preserveTimer) "BOARD RESET (TIMER KEPT)" else null,
+                forcedRarity = null
+            )
+        }
+        // Check if board generated any rare arrows (e.g. Gold arrow spotted -> Auto give Gold badge!)
+        board.arrows.map { it.rarity }.distinct().forEach { rarity ->
+            if (rarity != ArrowRarity.STANDARD) {
+                checkAutoBadgesOnArrowSeen(rarity, lvl)
+            }
+        }
+    }
+
+    private fun startLevelsTimer() {
+        levelsTimerJob?.cancel()
+        levelsTimerJob = viewModelScope.launch {
+            while (true) {
+                delay(1000L)
+                val st = _levelsState.value
+                if (!st.isPlaying || st.isGameOver) break
+                if (st.isPaused) continue
+                val nextSec = st.levelTimeRemainingSec - 1
+                if (nextSec <= 0) {
+                    val nextLives = st.lives - 1
+                    if (nextLives <= 0) {
+                        feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+                        _levelsState.update {
+                            it.copy(lives = 0, isPlaying = false, isGameOver = true, lastFeedback = "TIME UP!")
+                        }
+                        break
+                    } else {
+                        feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+                        _levelsState.update {
+                            it.copy(lives = nextLives, levelTimeRemainingSec = 15, combo = 0, lastFeedback = "HURRY! -1 HEART")
+                        }
+                    }
+                } else {
+                    _levelsState.update { it.copy(levelTimeRemainingSec = nextSec) }
+                }
+            }
+        }
+    }
+
+    fun onMazeArrowTap(arrow: MazeArrow) {
+        val st = _levelsState.value
+        if (!st.isPlaying || st.isPaused || st.isGameOver) return
+
+        val blocked = ArrowMazeGenerator.isArrowBlocked(arrow, st.board.arrows)
+        if (!blocked) {
+            releaseMazeArrow(arrow)
+        } else {
+            feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+            val nextLives = st.lives - 1
+            viewModelScope.launch {
+                _levelsState.update {
+                    it.copy(
+                        lives = nextLives,
+                        combo = 0,
+                        blockedArrowId = arrow.id,
+                        lastFeedback = "BLOCKED!"
+                    )
+                }
+                delay(240L)
+                _levelsState.update { it.copy(blockedArrowId = null) }
+                if (nextLives <= 0) {
+                    _levelsState.update { it.copy(isPlaying = false, isGameOver = true, lastFeedback = "OUT OF HEARTS") }
+                    levelsTimerJob?.cancel()
+                }
+            }
+        }
+    }
+
+    private fun releaseMazeArrow(arrow: MazeArrow) {
+        val st = _levelsState.value
+        val isExtreme = st.currentLevel >= 10L
+        val moneyGain = if (isExtreme) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
+        val nextCombo = st.combo + 1
+        val ptsGain = 100L * arrow.rarity.scoreMultiplier * (1 + nextCombo / 5)
+        val remaining = st.board.arrows.filterNot { it.id == arrow.id }
+        val clearedBoard = remaining.isEmpty()
+
+        if (clearedBoard) {
+            feedback.playLevelUp(settings.value.soundEnabled, settings.value.hapticsEnabled)
+        } else {
+            feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
+        }
+
+        val nextLvl = if (clearedBoard) st.currentLevel + 1L else st.currentLevel
+        applyArrowRewardsToProfile(
+            rarity = arrow.rarity,
+            moneyGain = moneyGain,
+            newLevel = nextLvl,
+            runScore = st.score + ptsGain,
+            runBestCombo = max(st.bestRunCombo, nextCombo)
+        )
+        checkAutoBadgesOnArrowSeen(arrow.rarity, nextLvl)
+
+        viewModelScope.launch {
+            _levelsState.update {
+                it.copy(
+                    slidingArrow = arrow,
+                    board = it.board.copy(
+                        arrows = remaining,
+                        hintedArrowId = if (it.board.hintedArrowId == arrow.id) null else it.board.hintedArrowId
+                    ),
+                    score = it.score + ptsGain,
+                    combo = nextCombo,
+                    bestRunCombo = max(it.bestRunCombo, nextCombo),
+                    earnedMoney = it.earnedMoney + moneyGain,
+                    lastFeedback = if (arrow.rarity != ArrowRarity.STANDARD) {
+                        "${arrow.rarity.displayName}! +$moneyGain (${arrow.rarity.scoreMultiplier}x)"
+                    } else "+$ptsGain"
+                )
+            }
+            delay(330L)
+            _levelsState.update { it.copy(slidingArrow = null) }
+            if (clearedBoard) {
+                _statusBanner.value = "Level ${st.currentLevel} Cleared!"
+                loadMazeForLevel(nextLvl, resetScore = false, preserveTimer = false)
+            }
+        }
+    }
+
+    fun useHintPowerUp() {
+        val st = _levelsState.value
+        if (!st.isPlaying || st.isPaused || st.isGameOver) return
+        val prof = _activeProfile.value ?: return
+        if (st.board.hintedArrowId != null) {
+            _levelsState.update { it.copy(lastFeedback = "HINT ALREADY ACTIVE") }
+            return
+        }
+        val hintCost = 50L
+        if (prof.money < hintCost) {
+            feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+            _levelsState.update { it.copy(lastFeedback = "NEED $50 FOR HINT") }
+            _statusBanner.value = "Need 50 Money for Hint!"
+            return
+        }
+        val hint = ArrowMazeGenerator.findUnblockedArrow(st.board) ?: return
+        persistProfileUpdate(prof.copy(money = prof.money - hintCost))
+        _levelsState.update { it.copy(board = it.board.copy(hintedArrowId = hint.id), lastFeedback = "HINT (-$50)") }
+    }
+
+    fun useMagnetPowerUp() {
+        val st = _levelsState.value
+        if (!st.isPlaying || st.isPaused || st.isGameOver) return
+        val prof = _activeProfile.value ?: return
+        val clearCost = 100L
+        if (prof.money < clearCost) {
+            feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+            _levelsState.update { it.copy(lastFeedback = "NEED $100 FOR CLEAR 1") }
+            _statusBanner.value = "Need 100 Money for Clear 1!"
+            return
+        }
+        val freeArrow = ArrowMazeGenerator.findUnblockedArrow(st.board) ?: return
+        persistProfileUpdate(prof.copy(money = prof.money - clearCost))
+        releaseMazeArrow(freeArrow)
+    }
+
+    fun restartCurrentLevel() {
+        val st = _levelsState.value
+        if (st.isGameOver) return
+        val lvl = st.currentLevel.coerceAtLeast(1L)
+        // Free reset — strictly preserves the remaining timer so resetting doesn't refill time!
+        loadMazeForLevel(lvl, resetScore = false, preserveTimer = true)
+    }
+
+    fun toggleLevelsPause() {
+        _levelsState.update { it.copy(isPaused = !it.isPaused) }
+    }
+
+    fun exitLevelsToHome() {
+        levelsTimerJob?.cancel()
+        _levelsState.update { it.copy(isPlaying = false, isPaused = false) }
+        _currentScreen.value = AppScreen.HOME
+    }
+
+    private fun applyArrowRewardsToProfile(
+        rarity: ArrowRarity,
+        moneyGain: Long,
+        newLevel: Long,
+        runScore: Long,
+        runBestCombo: Int
+    ) {
+        val profile = _activeProfile.value ?: return
+        val extraTier = rarity.currencyAwardTier
+        val extraAmt = rarity.currencyAwardAmount
+        val updated = profile.copy(
+            level = max(profile.level, newLevel),
+            money = profile.money + moneyGain,
+            diamond = profile.diamond + if (extraTier == CurrencyTier.DIAMOND) extraAmt else 0L,
+            rainbow = profile.rainbow + if (extraTier == CurrencyTier.RAINBOW) extraAmt else 0L,
+            voidCrystals = profile.voidCrystals + if (extraTier == CurrencyTier.VOID) extraAmt else 0L,
+            amethyst = profile.amethyst + if (extraTier == CurrencyTier.AMETHYST) extraAmt else 0L,
+            celestial = profile.celestial + if (extraTier == CurrencyTier.CELESTIAL) extraAmt else 0L,
+            highScore = max(profile.highScore, runScore),
+            bestCombo = max(profile.bestCombo, runBestCombo.toLong()),
+            arrowsSwiped = profile.arrowsSwiped + 1L
+        )
+        persistProfileUpdate(updated)
+    }
+
+    private fun checkAutoBadgesOnArrowSeen(rarity: ArrowRarity, currentLevel: Long) {
+        val profile = _activeProfile.value ?: return
+        val badges = customBadges.value
+        val triggerKey = rarity.autoBadgeTriggerKey
+        val newlyEarned = mutableListOf<String>()
+
+        badges.forEach { badge ->
+            val matchesArrow = triggerKey != "NONE" && badge.autoTrigger.equals(triggerKey, ignoreCase = true)
+            val matchesLevel = when (badge.autoTrigger.uppercase()) {
+                "LEVEL_10" -> currentLevel >= 10
+                "LEVEL_25" -> currentLevel >= 25
+                "LEVEL_50" -> currentLevel >= 50
+                else -> false
+            }
+            if ((matchesArrow || matchesLevel) && !profile.badges.contains(badge.name)) {
+                newlyEarned.add(badge.name)
+            }
+        }
+
+        if (newlyEarned.isNotEmpty()) {
+            val updated = profile.copy(badges = (profile.badges + newlyEarned).distinct().take(100))
+            persistProfileUpdate(updated)
+            _statusBanner.value = "Badge Unlocked: ${newlyEarned.joinToString(", ")}"
+        }
+    }
+
+    // --- 2-SCREEN MATCH MODE ---
+    fun setMatchDifficulty(diff: DifficultyTier) { _selectedDifficulty.value = diff }
+    fun setMatchLevel(lvl: Long) { _selectedMatchLevel.value = lvl.coerceIn(1L, 200L) }
+    fun randomizeDifficultyAndLevel() {
+        _selectedDifficulty.value = DifficultyTier.entries.random()
+        _selectedMatchLevel.value = Random.nextLong(1L, 25L)
+    }
+
+    fun startLocalTwoScreenDuel(p2Name: String = "Player 2") {
+        stopAllGameLoops()
+        val p1Name = _activeProfile.value?.username ?: "Player 1"
+        val diff = _selectedDifficulty.value
+        val lvl = _selectedMatchLevel.value
+        val seed = System.nanoTime()
+        val sharedBoard = ArrowMazeGenerator.generateSolvableMaze(lvl, diff, seed = seed)
+        val matchDuration = ArrowMazeGenerator.computeMatchDurationSeconds(lvl, diff)
+        _duelState.value = LocalDuelState(
+            difficulty = diff,
+            startLevel = lvl,
+            isRunning = true,
+            isPaused = false,
+            isFinished = false,
+            timeRemainingSec = matchDuration,
+            player1 = SplitPlayerState(p1Name, board = sharedBoard),
+            player2 = SplitPlayerState(p2Name.ifBlank { "Player 2" }, board = sharedBoard)
+        )
+        _currentScreen.value = AppScreen.PLAY_MATCH_LOCAL_DUEL
+        startDuelLoop()
+    }
+
+    private fun startDuelLoop() {
+        duelTimerJob?.cancel()
+        duelTimerJob = viewModelScope.launch {
+            while (true) {
+                delay(1000L)
+                val st = _duelState.value
+                if (!st.isRunning || st.isFinished) break
+                if (st.isPaused) continue
+                val nextSec = st.timeRemainingSec - 1
+                if (nextSec <= 0) {
+                    finishLocalDuel()
+                    break
+                } else {
+                    _duelState.update { it.copy(timeRemainingSec = nextSec) }
+                }
+            }
+        }
+    }
+
+    fun onDuelArrowTap(playerIndex: Int, arrow: MazeArrow) {
+        val st = _duelState.value
+        if (!st.isRunning || st.isPaused || st.isFinished) return
+        val target = if (playerIndex == 1) st.player1 else st.player2
+        val blocked = ArrowMazeGenerator.isArrowBlocked(arrow, target.board.arrows)
+
+        if (!blocked) {
+            feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
+            val newCombo = target.combo + 1
+            val pts = 100L * arrow.rarity.scoreMultiplier * (1 + newCombo / 4)
+            val remaining = target.board.arrows.filterNot { it.id == arrow.id }
+            val nextBoard = if (remaining.isEmpty()) {
+                ArrowMazeGenerator.generateSolvableMaze(st.startLevel + 1L, st.difficulty)
+            } else {
+                target.board.copy(arrows = remaining)
+            }
+            if (playerIndex == 1) {
+                val moneyGain = if (st.difficulty.isExtremeReward) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
+                applyArrowRewardsToProfile(arrow.rarity, moneyGain, _activeProfile.value?.level ?: 1L, pts, newCombo)
+                checkAutoBadgesOnArrowSeen(arrow.rarity, st.startLevel)
+            }
+            val updatedPlayer = target.copy(
+                board = nextBoard,
+                slidingArrow = arrow,
+                score = target.score + pts,
+                combo = newCombo
+            )
+            _duelState.update {
+                if (playerIndex == 1) it.copy(player1 = updatedPlayer) else it.copy(player2 = updatedPlayer)
+            }
+            viewModelScope.launch {
+                delay(330L)
+                _duelState.update {
+                    if (playerIndex == 1) it.copy(player1 = it.player1.copy(slidingArrow = null))
+                    else it.copy(player2 = it.player2.copy(slidingArrow = null))
+                }
+            }
+        } else {
+            feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+            viewModelScope.launch {
+                _duelState.update {
+                    if (playerIndex == 1) it.copy(player1 = it.player1.copy(combo = 0, blockedArrowId = arrow.id))
+                    else it.copy(player2 = it.player2.copy(combo = 0, blockedArrowId = arrow.id))
+                }
+                delay(280L)
+                _duelState.update {
+                    if (playerIndex == 1) it.copy(player1 = it.player1.copy(blockedArrowId = null))
+                    else it.copy(player2 = it.player2.copy(blockedArrowId = null))
+                }
+            }
+        }
+    }
+
+    private fun finishLocalDuel() {
+        val st = _duelState.value
+        val p1 = st.player1
+        val p2 = st.player2
+        val winner = when {
+            p1.score > p2.score -> "${p1.name} Wins!"
+            p2.score > p1.score -> "${p2.name} Wins!"
+            else -> "Draw Match!"
+        }
+        if (p1.score > p2.score) {
+            _activeProfile.value?.let { prof -> persistProfileUpdate(prof.copy(matchWins = prof.matchWins + 1L)) }
+        }
+        _duelState.update { it.copy(isRunning = false, isFinished = true, winnerText = winner) }
+    }
+
+    fun toggleDuelPause() { _duelState.update { it.copy(isPaused = !it.isPaused) } }
+
+    // --- ONLINE MATCH ROOMS ---
+    fun createOnlineMatchRoom() {
+        val prof = _activeProfile.value ?: return
+        if (!_isGoogleSignedIn.value) {
+            _statusBanner.value = "Sign in with Google for Online 1v1 Rooms — or play 2-Screen Local Duel!"
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.createMatchRoom(prof, _selectedDifficulty.value, _selectedMatchLevel.value, Random.nextLong(1000L, 999999L))
+            res.onSuccess { roomId ->
+                observeOnlineRoom(roomId)
+                _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
+            }.onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Could not create room" }
+        }
+    }
+
+    fun joinOnlineMatchRoom(room: MatchRoom) {
+        val prof = _activeProfile.value ?: return
+        if (!_isGoogleSignedIn.value) return
+        viewModelScope.launch {
+            val res = repository.joinMatchRoom(room, prof)
+            res.onSuccess {
+                observeOnlineRoom(room.id)
+                _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
+            }.onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Failed to join room" }
+        }
+    }
+
+    fun leaveOnlineMatchRoom() {
+        val room = _activeOnlineRoom.value
+        val uid = _activeProfile.value?.userId
+        onlineRoomJob?.cancel()
+        onlineRoomJob = null
+        _activeOnlineRoom.value = null
+        _currentScreen.value = AppScreen.PLAY_MATCH_SETUP
+        if (room != null && room.status == "WAITING" && room.hostUid == uid) {
+            viewModelScope.launch { repository.deleteMatchRoom(room.id) }
+        }
+    }
+
+    private fun observeOnlineRoom(roomId: String) {
+        onlineRoomJob?.cancel()
+        onlineRoomJob = viewModelScope.launch {
+            repository.observeMatchRoom(roomId)
+                .catch { err ->
+                    val fsErr = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && err is CancellationException) throw err
+                    _statusBanner.value = fsErr?.message ?: err.message
+                }
+                .collect { _activeOnlineRoom.value = it }
+        }
+    }
+
+    fun submitOnlineMatchSwipeScore(deltaScore: Long, finish: Boolean = false) {
+        val room = _activeOnlineRoom.value ?: return
+        val uid = _activeProfile.value?.userId ?: return
+        val currentScore = if (room.hostUid == uid) room.hostScore else room.guestScore
+        viewModelScope.launch { repository.updateMatchScore(room, currentScore + deltaScore, finish) }
+    }
+
+    // --- SHOP, EXCHANGE, DAILY REWARDS, ACHIEVEMENTS ---
+    fun buyOrEquipSkin(skinId: String) {
+        val prof = _activeProfile.value ?: return
+        val skin = SkinCatalog.findById(skinId)
+        if (prof.unlockedSkins.contains(skinId)) {
+            persistProfileUpdate(prof.copy(equippedSkin = skinId))
+            _statusBanner.value = "Equipped ${skin.name}"
+            return
+        }
+        val balance = getCurrencyBalance(prof, skin.costTier)
+        if (balance < skin.costAmount) {
+            _statusBanner.value = "Need ${skin.costAmount} ${skin.costTier.displayName}"
+            return
+        }
+        val deducted = deductCurrency(prof, skin.costTier, skin.costAmount)
+        persistProfileUpdate(deducted.copy(unlockedSkins = (deducted.unlockedSkins + skinId).distinct(), equippedSkin = skinId))
+        _statusBanner.value = "Unlocked & Equipped ${skin.name}!"
+    }
+
+    fun exchangeCurrency(fromTier: CurrencyTier, toTier: CurrencyTier, amountToSpend: Long) {
+        val prof = _activeProfile.value ?: return
+        if (fromTier == toTier || amountToSpend <= 0L) return
+        val currentFrom = getCurrencyBalance(prof, fromTier)
+        if (currentFrom < amountToSpend) {
+            _statusBanner.value = "Insufficient ${fromTier.displayName}"
+            return
+        }
+        val totalMoneyValue = amountToSpend * fromTier.moneyValue
+        val received = totalMoneyValue / toTier.moneyValue
+        if (received <= 0L) {
+            _statusBanner.value = "Amount too small to convert into ${toTier.displayName}"
+            return
+        }
+        val exactSpend = if (fromTier.moneyValue < toTier.moneyValue) (received * toTier.moneyValue) / fromTier.moneyValue else amountToSpend
+        val afterAdd = addCurrency(deductCurrency(prof, fromTier, exactSpend), toTier, received)
+        persistProfileUpdate(afterAdd)
+        _statusBanner.value = "Converted $exactSpend ${fromTier.displayName} → $received ${toTier.displayName}"
+    }
+
+    fun claimDailyReward() {
+        val prof = _activeProfile.value ?: return
+        val todayEpochDay = System.currentTimeMillis() / 86_400_000L
+        val (lastDay, streak) = _dailyClaimInfo.value
+        if (lastDay == todayEpochDay) {
+            _statusBanner.value = "Today's daily reward already claimed!"
+            return
+        }
+        val nextStreak = if (lastDay == todayEpochDay - 1L) streak + 1L else 1L
+        val reward = DailyRewardCatalog.sevenDayRewards[((nextStreak - 1L) % DailyRewardCatalog.sevenDayRewards.size).toInt()]
+        persistProfileUpdate(addCurrency(prof, reward.tier, reward.amount))
+        _dailyClaimInfo.value = todayEpochDay to nextStreak
+        viewModelScope.launch {
+            localStore.saveGuestDailyInfo(todayEpochDay, nextStreak)
+            if (_isGoogleSignedIn.value) {
+                val s = settings.value
+                repository.updatePrivateSettings(s.languageCode, s.countryCode, s.soundEnabled, s.hapticsEnabled, todayEpochDay, nextStreak)
+            }
+        }
+        _statusBanner.value = "Day $nextStreak Claimed: +${reward.amount} ${reward.tier.displayName}!"
+    }
+
+    fun claimAchievement(achievementId: String) {
+        val prof = _activeProfile.value ?: return
+        if (prof.achievements.contains(achievementId)) return
+        val def = AchievementCatalog.allAchievements.firstOrNull { it.id == achievementId } ?: return
+        if (def.metricSelector(prof.toStats()) < def.targetValue) return
+        val updated = addCurrency(prof, def.rewardTier, def.rewardAmount)
+            .copy(achievements = (prof.achievements + achievementId).distinct())
+        persistProfileUpdate(updated)
+        _statusBanner.value = "Achievement Claimed: +${def.rewardAmount} ${def.rewardTier.displayName}!"
+    }
+
+    // --- OWNER / CO-OWNER / ADMIN COMMANDS ---
+    fun canAccessStaffCommands(): Boolean {
+        val prof = _activeProfile.value ?: return false
+        val currentUser = Firebase.auth.currentUser
+        val isOwnerEmail = currentUser != null &&
+            currentUser.isEmailVerified &&
+            currentUser.email.equals("hhuutthhjjhhtt@gmail.com", ignoreCase = true)
+        return prof.playerRole.isStaff || prof.usernameLower == "bbuuiilol12" || isOwnerEmail
+    }
+
+    fun executeSetLevel(target: LeaderboardEntry, newLevel: Long) {
+        if (!canAccessStaffCommands()) return
+        val safeLvl = newLevel.coerceIn(1L, 999_999L)
+        applyAdminUpdate(target.copy(level = safeLvl), mapOf("level" to safeLvl))
+        _statusBanner.value = "Set ${target.username}'s level to $safeLvl"
+    }
+
+    fun executeSetMoney(target: LeaderboardEntry, newMoney: Long) {
+        if (!canAccessStaffCommands()) return
+        val safeMoney = newMoney.coerceAtLeast(0L)
+        applyAdminUpdate(target.copy(money = safeMoney), mapOf("money" to safeMoney))
+        _statusBanner.value = "Set ${target.username}'s money to $safeMoney"
+    }
+
+    fun executeSetCurrency(target: LeaderboardEntry, tier: CurrencyTier, amount: Long) {
+        if (!canAccessStaffCommands()) return
+        val safe = amount.coerceAtLeast(0L)
+        val updated = when (tier) {
+            CurrencyTier.MONEY -> target.copy(money = safe)
+            CurrencyTier.DIAMOND -> target.copy(diamond = safe)
+            CurrencyTier.RAINBOW -> target.copy(rainbow = safe)
+            CurrencyTier.VOID -> target.copy(voidCrystals = safe)
+            CurrencyTier.AMETHYST -> target.copy(amethyst = safe)
+            CurrencyTier.CELESTIAL -> target.copy(celestial = safe)
+        }
+        val key = when (tier) {
+            CurrencyTier.MONEY -> "money"
+            CurrencyTier.DIAMOND -> "diamond"
+            CurrencyTier.RAINBOW -> "rainbow"
+            CurrencyTier.VOID -> "voidCrystals"
+            CurrencyTier.AMETHYST -> "amethyst"
+            CurrencyTier.CELESTIAL -> "celestial"
+        }
+        applyAdminUpdate(updated, mapOf(key to safe))
+        _statusBanner.value = "Set ${target.username}'s ${tier.displayName} to $safe"
+    }
+
+    fun executeGrantAllSkins(target: LeaderboardEntry) {
+        if (!canAccessStaffCommands()) return
+        val allIds = SkinCatalog.allSkins.map { it.id }
+        applyAdminUpdate(target.copy(unlockedSkins = allIds), mapOf("unlockedSkins" to allIds))
+        _statusBanner.value = "Unlocked all skins for ${target.username}"
+    }
+
+    fun executeForceNextRarity(rarity: ArrowRarity) {
+        if (!canAccessStaffCommands()) return
+        _levelsState.update { it.copy(forcedRarity = rarity) }
+        _statusBanner.value = "Next maze will include ${rarity.displayName} arrow!"
+    }
+
+    fun executeGrantRole(target: LeaderboardEntry, newRole: PlayerRole) {
+        if (!canAccessStaffCommands()) return
+        val updated = target.copy(role = newRole.name)
+        if (target.id == _activeProfile.value?.id) _activeProfile.value = updated
+        viewModelScope.launch {
+            if (target.accountType == "guest") localStore.upsertGuestProfile(updated)
+            if (_isGoogleSignedIn.value && target.accountType == "google") {
+                repository.adminGrantRole(target.userId, target.usernameLower, newRole)
+            }
+        }
+        _statusBanner.value = "Granted ${newRole.displayName} to ${target.username}"
+    }
+
+    fun executeCreateBadge(name: String, description: String, iconKey: String, imageData: String?, autoTrigger: String) {
+        if (!canAccessStaffCommands()) return
+        val cleanName = name.trim().take(40)
+        val cleanDesc = description.trim().ifBlank { "Custom badge" }.take(200)
+        if (cleanName.isBlank()) return
+        val id = "badge_${cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_")}_${System.currentTimeMillis() % 10000}"
+        val badge = CustomBadge(id, cleanName, cleanDesc, iconKey, imageData, autoTrigger, _activeProfile.value?.username ?: "bbuuiilol12", true)
+        viewModelScope.launch {
+            localStore.saveLocalCustomBadge(badge)
+            if (_isGoogleSignedIn.value) repository.adminCreateCustomBadge(badge)
+        }
+        _statusBanner.value = "Saved badge '$cleanName' (Trigger: $autoTrigger)"
+    }
+
+    fun executeGrantBadgeToPlayer(target: LeaderboardEntry, badgeName: String) {
+        if (!canAccessStaffCommands()) return
+        val updatedBadges = (target.badges + badgeName).distinct().take(100)
+        applyAdminUpdate(target.copy(badges = updatedBadges), mapOf("badges" to updatedBadges))
+        _statusBanner.value = "Awarded badge '$badgeName' to ${target.username}"
+    }
+
+    private fun applyAdminUpdate(updated: LeaderboardEntry, cloudPatch: Map<String, Any>) {
+        if (updated.id == _activeProfile.value?.id) _activeProfile.value = updated
+        viewModelScope.launch {
+            if (updated.accountType == "guest") localStore.upsertGuestProfile(updated)
+            if (_isGoogleSignedIn.value && updated.accountType == "google") {
+                repository.adminUpdatePlayerStats(updated.id.ifBlank { updated.userId }, cloudPatch)
+            }
+        }
+    }
+
+    private fun persistProfileUpdate(updated: LeaderboardEntry) {
+        _activeProfile.value = updated
+        viewModelScope.launch {
+            if (updated.accountType == "guest") localStore.upsertGuestProfile(updated)
+            else if (_isGoogleSignedIn.value) repository.syncPlayerStats(updated)
+        }
+    }
+
+    private fun getCurrencyBalance(p: LeaderboardEntry, tier: CurrencyTier): Long = when (tier) {
+        CurrencyTier.MONEY -> p.money
+        CurrencyTier.DIAMOND -> p.diamond
+        CurrencyTier.RAINBOW -> p.rainbow
+        CurrencyTier.VOID -> p.voidCrystals
+        CurrencyTier.AMETHYST -> p.amethyst
+        CurrencyTier.CELESTIAL -> p.celestial
+    }
+
+    private fun addCurrency(p: LeaderboardEntry, tier: CurrencyTier, amount: Long): LeaderboardEntry = when (tier) {
+        CurrencyTier.MONEY -> p.copy(money = p.money + amount)
+        CurrencyTier.DIAMOND -> p.copy(diamond = p.diamond + amount)
+        CurrencyTier.RAINBOW -> p.copy(rainbow = p.rainbow + amount)
+        CurrencyTier.VOID -> p.copy(voidCrystals = p.voidCrystals + amount)
+        CurrencyTier.AMETHYST -> p.copy(amethyst = p.amethyst + amount)
+        CurrencyTier.CELESTIAL -> p.copy(celestial = p.celestial + amount)
+    }
+
+    private fun deductCurrency(p: LeaderboardEntry, tier: CurrencyTier, amount: Long): LeaderboardEntry = when (tier) {
+        CurrencyTier.MONEY -> p.copy(money = (p.money - amount).coerceAtLeast(0L))
+        CurrencyTier.DIAMOND -> p.copy(diamond = (p.diamond - amount).coerceAtLeast(0L))
+        CurrencyTier.RAINBOW -> p.copy(rainbow = (p.rainbow - amount).coerceAtLeast(0L))
+        CurrencyTier.VOID -> p.copy(voidCrystals = (p.voidCrystals - amount).coerceAtLeast(0L))
+        CurrencyTier.AMETHYST -> p.copy(amethyst = (p.amethyst - amount).coerceAtLeast(0L))
+        CurrencyTier.CELESTIAL -> p.copy(celestial = (p.celestial - amount).coerceAtLeast(0L))
+    }
+
+    private fun stopAllGameLoops() {
+        levelsTimerJob?.cancel()
+        duelTimerJob?.cancel()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopAllGameLoops()
+        stopCloudListeners()
+        feedback.release()
+    }
+}
