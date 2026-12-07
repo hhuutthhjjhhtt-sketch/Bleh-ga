@@ -146,10 +146,11 @@ service cloud.firestore {
              (!('guestLevel' in data) || data.guestLevel == null || (data.guestLevel is int && data.guestLevel >= 1 && data.guestLevel <= 999999)) &&
              (!('guestRole' in data) || data.guestRole == null || data.guestRole in ['OWNER', 'CO_OWNER', 'ADMIN', 'PLAYER']) &&
              (!('guestBadges' in data) || data.guestBadges == null || isValidStringList(data.guestBadges, 100)) &&
-             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             (!('maxPlayers' in data) || (data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 6)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 6 &&
              data.memberUids[0] is string &&
              data.difficulty in ['EASY', 'MEDIUM', 'HARD', 'EXTREME', 'DEMON', 'CELESTIAL'] &&
-             data.startLevel is int && data.startLevel >= 1 && data.startLevel <= 500 &&
+             data.startLevel is int && data.startLevel >= 1 && data.startLevel <= 9999 &&
              data.status in ['WAITING', 'PLAYING', 'FINISHED'] &&
              data.hostScore is int && data.hostScore >= 0 &&
              data.guestScore is int && data.guestScore >= 0 &&
@@ -160,6 +161,20 @@ service cloud.firestore {
              (!('winnerUid' in data) || data.winnerUid == null || (data.winnerUid is string && data.winnerUid.size() <= 128)) &&
              data.seed is int &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMatchParticipant(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 24 &&
+             data.level is int && data.level >= 1 && data.level <= 999999 &&
+             data.role in ['OWNER', 'CO_OWNER', 'ADMIN', 'PLAYER'] &&
+             isValidStringList(data.badges, 100) &&
+             data.score is int && data.score >= 0 &&
+             isValidIntList(data.removedIds, 300) &&
+             (!('lastArrowId' in data) || data.lastArrowId == null || (data.lastArrowId is int && data.lastArrowId >= 1)) &&
+             data.clearedBoard is bool &&
+             data.joinedAt is timestamp && data.joinedAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -304,7 +319,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(badgeId) && isPrivilegedStaff();
     }
 
-    // 6. Online 1v1 Match Rooms
+    // 6. Online 2-to-6 Screen Match Rooms & Per-Player Live Participants
     match /match_rooms/{roomId} {
       allow get: if isSignedIn() && isValidId(roomId);
       allow list: if isSignedIn() && (resource.data.status == 'WAITING' || request.auth.uid in resource.data.memberUids);
@@ -312,9 +327,10 @@ service cloud.firestore {
                        isValidId(roomId) &&
                        incoming().hostUid == request.auth.uid &&
                        request.auth.uid in incoming().memberUids &&
+                       incoming().memberUids.size() == 1 &&
                        incoming().status == 'WAITING' &&
                        incoming().keys().hasAll(['hostUid', 'hostName', 'hostLevel', 'hostRole', 'hostBadges', 'memberUids', 'difficulty', 'startLevel', 'status', 'hostScore', 'guestScore', 'seed', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['hostUid', 'hostName', 'hostLevel', 'hostRole', 'hostBadges', 'guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'difficulty', 'startLevel', 'status', 'hostScore', 'guestScore', 'hostRemovedIds', 'guestRemovedIds', 'hostLastArrowId', 'guestLastArrowId', 'winnerUid', 'seed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostUid', 'hostName', 'hostLevel', 'hostRole', 'hostBadges', 'guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'maxPlayers', 'difficulty', 'startLevel', 'status', 'hostScore', 'guestScore', 'hostRemovedIds', 'guestRemovedIds', 'hostLastArrowId', 'guestLastArrowId', 'winnerUid', 'seed', 'createdAt', 'updatedAt']) &&
                        isValidMatchRoom(incoming());
       allow update: if isSignedIn() &&
                        isValidId(roomId) &&
@@ -324,15 +340,26 @@ service cloud.firestore {
                        (
                          isPrivilegedStaff() ||
                          (
+                           // Joining a WAITING room (supports 2..6 maxPlayers without self-join)
                            existing().status == 'WAITING' &&
-                           incoming().status == 'PLAYING' &&
-                           incoming().guestUid == request.auth.uid &&
-                           request.auth.uid != existing().hostUid &&
+                           !(request.auth.uid in existing().memberUids) &&
                            request.auth.uid in incoming().memberUids &&
-                           existing().hostUid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberUids.size() <= (('maxPlayers' in existing() && existing().maxPlayers is int) ? existing().maxPlayers : 2) &&
+                           incoming().status in ['WAITING', 'PLAYING'] &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'status', 'updatedAt'])
                          ) ||
                          (
+                           // Host can start early once at least 2 real players have joined
+                           existing().status == 'WAITING' &&
+                           request.auth.uid == existing().hostUid &&
+                           existing().memberUids.size() >= 2 &&
+                           incoming().status == 'PLAYING' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         ) ||
+                         (
+                           // Host updating legacy score / finishing match
                            existing().status == 'PLAYING' &&
                            request.auth.uid == existing().hostUid &&
                            incoming().memberUids == existing().memberUids &&
@@ -340,14 +367,56 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['hostScore', 'hostRemovedIds', 'hostLastArrowId', 'status', 'winnerUid', 'updatedAt'])
                          ) ||
                          (
+                           // Guest updating legacy score / finishing match
                            existing().status == 'PLAYING' &&
                            request.auth.uid == existing().guestUid &&
                            incoming().memberUids == existing().memberUids &&
                            incoming().status in ['PLAYING', 'FINISHED'] &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['guestScore', 'guestRemovedIds', 'guestLastArrowId', 'status', 'winnerUid', 'updatedAt'])
+                         ) ||
+                         (
+                           // Any joined member finishing the match
+                           existing().status == 'PLAYING' &&
+                           request.auth.uid in existing().memberUids &&
+                           incoming().status == 'FINISHED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerUid', 'updatedAt'])
                          )
                        );
       allow delete: if isSignedIn() && isValidId(roomId) && (existing().hostUid == request.auth.uid || isPrivilegedStaff());
+
+      match /participants/{participantUid} {
+        allow get, list: if isSignedIn() && isValidId(roomId) && isValidId(participantUid) &&
+                            (
+                              get(/databases/$(database)/documents/match_rooms/$(roomId)).data.status == 'WAITING' ||
+                              request.auth.uid in get(/databases/$(database)/documents/match_rooms/$(roomId)).data.memberUids
+                            );
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         request.auth.uid == participantUid &&
+                         incoming().userId == request.auth.uid &&
+                         request.auth.uid in getAfter(/databases/$(database)/documents/match_rooms/$(roomId)).data.memberUids &&
+                         incoming().keys().hasAll(['userId', 'username', 'level', 'role', 'badges', 'score', 'removedIds', 'clearedBoard', 'joinedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'username', 'level', 'role', 'badges', 'score', 'removedIds', 'lastArrowId', 'clearedBoard', 'joinedAt', 'updatedAt']) &&
+                         isValidMatchParticipant(incoming());
+        allow update: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         request.auth.uid == participantUid &&
+                         incoming().userId == existing().userId &&
+                         incoming().joinedAt == existing().joinedAt &&
+                         request.auth.uid in get(/databases/$(database)/documents/match_rooms/$(roomId)).data.memberUids &&
+                         isValidMatchParticipant(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['score', 'removedIds', 'lastArrowId', 'clearedBoard', 'updatedAt']);
+        allow delete: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(participantUid) &&
+                         (
+                           request.auth.uid == participantUid ||
+                           isPrivilegedStaff() ||
+                           get(/databases/$(database)/documents/match_rooms/$(roomId)).data.hostUid == request.auth.uid
+                         );
+      }
     }
   }
 }

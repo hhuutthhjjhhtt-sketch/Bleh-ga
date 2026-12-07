@@ -97,7 +97,7 @@
     },
     "MatchRoom": {
       "title": "MatchRoom",
-      "description": "Online 1v1 Swipe Arrow match lobby and live score state.",
+      "description": "Online 2-to-6 screen Swipe Arrow match lobby and live status.",
       "type": "object",
       "properties": {
         "hostUid": { "type": "string" },
@@ -111,6 +111,7 @@
         "guestRole": { "type": "string", "enum": ["OWNER", "CO_OWNER", "ADMIN", "PLAYER"] },
         "guestBadges": { "type": "array" },
         "memberUids": { "type": "array" },
+        "maxPlayers": { "type": "integer" },
         "difficulty": { "type": "string" },
         "startLevel": { "type": "integer" },
         "status": { "type": "string", "enum": ["WAITING", "PLAYING", "FINISHED"] },
@@ -126,6 +127,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["hostUid", "hostName", "hostLevel", "hostRole", "hostBadges", "memberUids", "difficulty", "startLevel", "status", "hostScore", "guestScore", "seed", "createdAt", "updatedAt"]
+    },
+    "MatchParticipant": {
+      "title": "MatchParticipant",
+      "description": "Per-player live board state inside a 2-to-6 screen online match room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "level": { "type": "integer" },
+        "role": { "type": "string", "enum": ["OWNER", "CO_OWNER", "ADMIN", "PLAYER"] },
+        "badges": { "type": "array" },
+        "score": { "type": "integer" },
+        "removedIds": { "type": "array" },
+        "lastArrowId": { "type": "integer" },
+        "clearedBoard": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "level", "role", "badges", "score", "removedIds", "clearedBoard", "joinedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -151,7 +171,11 @@
     },
     "/match_rooms/{roomId}": {
       "schema": { "$ref": "#/entities/MatchRoom" },
-      "description": "Online 1v1 match rooms."
+      "description": "Online 2-to-6 screen match rooms."
+    },
+    "/match_rooms/{roomId}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/MatchParticipant" },
+      "description": "Per-player live screen state for 2-to-6 player rooms."
     }
   }
 }

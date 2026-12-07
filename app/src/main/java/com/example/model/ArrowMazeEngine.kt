@@ -60,6 +60,7 @@ object ArrowMazeGenerator {
      * with lots of arrows receive much more time so large mazes feel fair and epic.
      */
     fun computeTimeBudgetSeconds(level: Long, difficulty: DifficultyTier, arrowCount: Int): Int {
+        val safeLevel = level.coerceIn(1L, 9999L)
         val diffBaseSec = when (difficulty) {
             DifficultyTier.EASY -> 12
             DifficultyTier.MEDIUM -> 22
@@ -76,11 +77,12 @@ object ArrowMazeGenerator {
             DifficultyTier.DEMON -> 3.4f
             DifficultyTier.CELESTIAL -> 3.9f
         }
-        val levelBonus = (level.coerceAtLeast(1L) - 1L).coerceAtMost(120L) * 2
-        return (diffBaseSec + (arrowCount * secPerArrow).toInt() + levelBonus.toInt()).coerceIn(18, 480)
+        val levelBonus = ((safeLevel - 1L).coerceAtMost(200L) * 2L) + ((safeLevel / 100L).coerceAtMost(99L) * 2L)
+        return (diffBaseSec + (arrowCount * secPerArrow).toInt() + levelBonus.toInt()).coerceIn(18, 600)
     }
 
     fun computeMatchDurationSeconds(level: Long, difficulty: DifficultyTier): Int {
+        val safeLevel = level.coerceIn(1L, 9999L)
         val diffBase = when (difficulty) {
             DifficultyTier.EASY -> 35
             DifficultyTier.MEDIUM -> 50
@@ -89,8 +91,8 @@ object ArrowMazeGenerator {
             DifficultyTier.DEMON -> 125
             DifficultyTier.CELESTIAL -> 160
         }
-        val lvlExtra = (level.coerceAtLeast(1L) - 1L).coerceAtMost(60L).toInt() * 2
-        return (diffBase + lvlExtra).coerceIn(30, 300)
+        val lvlExtra = ((safeLevel - 1L).coerceAtMost(100L) * 2L) + ((safeLevel / 250L).coerceAtMost(40L) * 2L)
+        return (diffBase + lvlExtra.toInt()).coerceIn(30, 420)
     }
 
     fun generateSolvableMaze(
@@ -257,11 +259,13 @@ object ArrowMazeGenerator {
     }
 
     private fun rollRarity(level: Long, rng: Random): ArrowRarity {
+        val safeLevel = level.coerceIn(1L, 9999L)
+        val highTierBoost = (safeLevel / 1000.0).coerceAtMost(2.5) * 0.01
         val r = rng.nextDouble()
-        val celestial = if (level >= 12) 0.015 else 0.004
-        val amethyst = if (level >= 8) 0.03 else 0.01
-        val voidC = if (level >= 5) 0.04 else 0.015
-        val rainbow = 0.055
+        val celestial = (if (safeLevel >= 12) 0.015 else 0.004) + highTierBoost
+        val amethyst = (if (safeLevel >= 8) 0.03 else 0.01) + highTierBoost
+        val voidC = (if (safeLevel >= 5) 0.04 else 0.015) + highTierBoost
+        val rainbow = 0.055 + highTierBoost
         val diamond = 0.09
         val gold = 0.14
         return when {

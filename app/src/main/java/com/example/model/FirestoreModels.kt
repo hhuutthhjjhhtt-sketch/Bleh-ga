@@ -101,6 +101,7 @@ data class MatchRoom(
     val guestRole: String? = null,
     val guestBadges: List<String> = emptyList(),
     val memberUids: List<String> = emptyList(),
+    val maxPlayers: Long = 2L,
     val difficulty: String = DifficultyTier.EASY.name,
     val startLevel: Long = 1L,
     val status: String = "WAITING",
@@ -113,5 +114,22 @@ data class MatchRoom(
     val winnerUid: String? = null,
     val seed: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class MatchParticipant(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val level: Long = 1L,
+    val role: String = PlayerRole.PLAYER.name,
+    val badges: List<String> = emptyList(),
+    val score: Long = 0L,
+    val removedIds: List<Long> = emptyList(),
+    val lastArrowId: Long? = null,
+    val clearedBoard: Boolean = false,
+    @ServerTimestamp val joinedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

@@ -16,6 +16,7 @@ import com.example.model.CustomBadge
 import com.example.model.DailyRewardCatalog
 import com.example.model.DifficultyTier
 import com.example.model.LeaderboardEntry
+import com.example.model.MatchParticipant
 import com.example.model.MatchRoom
 import com.example.model.MazeArrow
 import com.example.model.PlayerRole
@@ -87,12 +88,12 @@ data class SplitPlayerState(
 data class LocalDuelState(
     val difficulty: DifficultyTier = DifficultyTier.EASY,
     val startLevel: Long = 1L,
+    val screenCount: Int = 2,
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
     val isFinished: Boolean = false,
     val timeRemainingSec: Int = 60,
-    val player1: SplitPlayerState = SplitPlayerState("Player 1"),
-    val player2: SplitPlayerState = SplitPlayerState("Player 2"),
+    val players: List<SplitPlayerState> = listOf(SplitPlayerState("Player 1"), SplitPlayerState("Player 2")),
     val winnerText: String? = null
 )
 
@@ -133,6 +134,9 @@ class SwipeArrowViewModel(
 
     private val _activeOnlineRoom = MutableStateFlow<MatchRoom?>(null)
     val activeOnlineRoom: StateFlow<MatchRoom?> = _activeOnlineRoom.asStateFlow()
+
+    private val _activeOnlineParticipants = MutableStateFlow<List<MatchParticipant>>(emptyList())
+    val activeOnlineParticipants: StateFlow<List<MatchParticipant>> = _activeOnlineParticipants.asStateFlow()
 
     val allPlayersDirectory: StateFlow<List<LeaderboardEntry>> = combine(
         _cloudLeaderboard,
@@ -180,8 +184,12 @@ class SwipeArrowViewModel(
     private val _selectedMatchLevel = MutableStateFlow(1L)
     val selectedMatchLevel: StateFlow<Long> = _selectedMatchLevel.asStateFlow()
 
+    private val _selectedScreenCount = MutableStateFlow(2)
+    val selectedScreenCount: StateFlow<Int> = _selectedScreenCount.asStateFlow()
+
     private var cloudListenersJob: Job? = null
     private var onlineRoomJob: Job? = null
+    private var onlineParticipantsJob: Job? = null
     private var levelsTimerJob: Job? = null
     private var duelTimerJob: Job? = null
 
@@ -282,9 +290,12 @@ class SwipeArrowViewModel(
         cloudListenersJob = null
         onlineRoomJob?.cancel()
         onlineRoomJob = null
+        onlineParticipantsJob?.cancel()
+        onlineParticipantsJob = null
         _cloudLeaderboard.value = emptyList()
         _cloudBadges.value = emptyList()
         _openMatchRooms.value = emptyList()
+        _activeOnlineParticipants.value = emptyList()
     }
 
     fun clearAuthError() { _authError.value = null }
@@ -683,31 +694,41 @@ class SwipeArrowViewModel(
         }
     }
 
-    // --- 2-SCREEN MATCH MODE ---
+    // --- MULTI-SCREEN MATCH MODE (2 TO 6 SCREENS, LEVELS 1-9999) ---
     fun setMatchDifficulty(diff: DifficultyTier) { _selectedDifficulty.value = diff }
-    fun setMatchLevel(lvl: Long) { _selectedMatchLevel.value = lvl.coerceIn(1L, 200L) }
+    fun setMatchLevel(lvl: Long) { _selectedMatchLevel.value = lvl.coerceIn(1L, 9999L) }
+    fun setMatchScreenCount(count: Int) { _selectedScreenCount.value = count.coerceIn(2, 6) }
+
     fun randomizeDifficultyAndLevel() {
         _selectedDifficulty.value = DifficultyTier.entries.random()
-        _selectedMatchLevel.value = Random.nextLong(1L, 25L)
+        _selectedMatchLevel.value = Random.nextLong(1L, 10_000L)
     }
 
-    fun startLocalTwoScreenDuel(p2Name: String = "Player 2") {
+    fun startLocalMultiScreenDuel(otherPlayerNames: List<String> = listOf("Player 2")) {
         stopAllGameLoops()
         val p1Name = _activeProfile.value?.username ?: "Player 1"
+        val count = _selectedScreenCount.value.coerceIn(2, 6)
         val diff = _selectedDifficulty.value
-        val lvl = _selectedMatchLevel.value
+        val lvl = _selectedMatchLevel.value.coerceIn(1L, 9999L)
         val seed = System.nanoTime()
         val sharedBoard = ArrowMazeGenerator.generateSolvableMaze(lvl, diff, seed = seed)
         val matchDuration = ArrowMazeGenerator.computeMatchDurationSeconds(lvl, diff)
+        val playersList = buildList {
+            add(SplitPlayerState(p1Name, board = sharedBoard))
+            for (idx in 2..count) {
+                val custom = otherPlayerNames.getOrNull(idx - 2)?.trim().orEmpty()
+                add(SplitPlayerState(custom.ifBlank { "Player $idx" }, board = sharedBoard))
+            }
+        }
         _duelState.value = LocalDuelState(
             difficulty = diff,
             startLevel = lvl,
+            screenCount = count,
             isRunning = true,
             isPaused = false,
             isFinished = false,
             timeRemainingSec = matchDuration,
-            player1 = SplitPlayerState(p1Name, board = sharedBoard),
-            player2 = SplitPlayerState(p2Name.ifBlank { "Player 2" }, board = sharedBoard)
+            players = playersList
         )
         _currentScreen.value = AppScreen.PLAY_MATCH_LOCAL_DUEL
         startDuelLoop()
@@ -735,7 +756,7 @@ class SwipeArrowViewModel(
     fun onDuelArrowTap(playerIndex: Int, arrow: MazeArrow) {
         val st = _duelState.value
         if (!st.isRunning || st.isPaused || st.isFinished) return
-        val target = if (playerIndex == 1) st.player1 else st.player2
+        val target = st.players.getOrNull(playerIndex) ?: return
         val blocked = ArrowMazeGenerator.isArrowBlocked(arrow, target.board.arrows)
 
         if (!blocked) {
@@ -744,11 +765,11 @@ class SwipeArrowViewModel(
             val pts = 100L * arrow.rarity.scoreMultiplier * (1 + newCombo / 4)
             val remaining = target.board.arrows.filterNot { it.id == arrow.id }
             val nextBoard = if (remaining.isEmpty()) {
-                ArrowMazeGenerator.generateSolvableMaze(st.startLevel + 1L, st.difficulty)
+                ArrowMazeGenerator.generateSolvableMaze((st.startLevel + 1L).coerceAtMost(9999L), st.difficulty)
             } else {
                 target.board.copy(arrows = remaining)
             }
-            if (playerIndex == 1) {
+            if (playerIndex == 0) {
                 val moneyGain = if (st.difficulty.isExtremeReward) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
                 applyArrowRewardsToProfile(arrow.rarity, moneyGain, _activeProfile.value?.level ?: 1L, pts, newCombo)
                 checkAutoBadgesOnArrowSeen(arrow.rarity, st.startLevel)
@@ -759,27 +780,34 @@ class SwipeArrowViewModel(
                 score = target.score + pts,
                 combo = newCombo
             )
-            _duelState.update {
-                if (playerIndex == 1) it.copy(player1 = updatedPlayer) else it.copy(player2 = updatedPlayer)
+            _duelState.update { cur ->
+                val list = cur.players.toMutableList()
+                if (playerIndex in list.indices) list[playerIndex] = updatedPlayer
+                cur.copy(players = list)
             }
             viewModelScope.launch {
                 delay(330L)
-                _duelState.update {
-                    if (playerIndex == 1) it.copy(player1 = it.player1.copy(slidingArrow = null))
-                    else it.copy(player2 = it.player2.copy(slidingArrow = null))
+                _duelState.update { cur ->
+                    val list = cur.players.toMutableList()
+                    if (playerIndex in list.indices) list[playerIndex] = list[playerIndex].copy(slidingArrow = null)
+                    cur.copy(players = list)
                 }
             }
         } else {
             feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
             viewModelScope.launch {
-                _duelState.update {
-                    if (playerIndex == 1) it.copy(player1 = it.player1.copy(combo = 0, blockedArrowId = arrow.id))
-                    else it.copy(player2 = it.player2.copy(combo = 0, blockedArrowId = arrow.id))
+                _duelState.update { cur ->
+                    val list = cur.players.toMutableList()
+                    if (playerIndex in list.indices) {
+                        list[playerIndex] = list[playerIndex].copy(combo = 0, blockedArrowId = arrow.id)
+                    }
+                    cur.copy(players = list)
                 }
                 delay(280L)
-                _duelState.update {
-                    if (playerIndex == 1) it.copy(player1 = it.player1.copy(blockedArrowId = null))
-                    else it.copy(player2 = it.player2.copy(blockedArrowId = null))
+                _duelState.update { cur ->
+                    val list = cur.players.toMutableList()
+                    if (playerIndex in list.indices) list[playerIndex] = list[playerIndex].copy(blockedArrowId = null)
+                    cur.copy(players = list)
                 }
             }
         }
@@ -787,14 +815,15 @@ class SwipeArrowViewModel(
 
     private fun finishLocalDuel() {
         val st = _duelState.value
-        val p1 = st.player1
-        val p2 = st.player2
+        val maxScore = st.players.maxOfOrNull { it.score } ?: 0L
+        val winners = st.players.filter { it.score == maxScore }
         val winner = when {
-            p1.score > p2.score -> "${p1.name} Wins!"
-            p2.score > p1.score -> "${p2.name} Wins!"
-            else -> "Draw Match!"
+            winners.size == 1 -> "${winners.first().name} Wins!"
+            winners.size > 1 -> "Draw Match!"
+            else -> "Match Over"
         }
-        if (p1.score > p2.score) {
+        val p1 = st.players.firstOrNull()
+        if (p1 != null && winners.size == 1 && winners.first().name == p1.name) {
             _activeProfile.value?.let { prof -> persistProfileUpdate(prof.copy(matchWins = prof.matchWins + 1L)) }
         }
         _duelState.update { it.copy(isRunning = false, isFinished = true, winnerText = winner) }
@@ -802,15 +831,21 @@ class SwipeArrowViewModel(
 
     fun toggleDuelPause() { _duelState.update { it.copy(isPaused = !it.isPaused) } }
 
-    // --- ONLINE MATCH ROOMS ---
+    // --- ONLINE MATCH ROOMS (2 TO 6 REAL PLAYERS) ---
     fun createOnlineMatchRoom() {
         val prof = _activeProfile.value ?: return
         if (!_isGoogleSignedIn.value) {
-            _statusBanner.value = "Sign in with Google for Online 1v1 Rooms — or play 2-Screen Local Duel!"
+            _statusBanner.value = "Sign in with Google for Online 2–6 Screen Rooms — or play Offline Split Practice!"
             return
         }
         viewModelScope.launch {
-            val res = repository.createMatchRoom(prof, _selectedDifficulty.value, _selectedMatchLevel.value, Random.nextLong(1000L, 999999L))
+            val res = repository.createMatchRoom(
+                hostProfile = prof,
+                difficulty = _selectedDifficulty.value,
+                startLevel = _selectedMatchLevel.value.coerceIn(1L, 9999L),
+                seed = Random.nextLong(1000L, 999999L),
+                maxPlayers = _selectedScreenCount.value.coerceIn(2, 6)
+            )
             res.onSuccess { roomId ->
                 observeOnlineRoom(roomId)
                 _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
@@ -821,10 +856,12 @@ class SwipeArrowViewModel(
     fun joinOnlineMatchRoom(room: MatchRoom) {
         val prof = _activeProfile.value ?: return
         if (!_isGoogleSignedIn.value) return
-        if (room.hostUid == prof.userId) {
+        if (room.hostUid == prof.userId || room.memberUids.contains(prof.userId)) {
             observeOnlineRoom(room.id)
             _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
-            _statusBanner.value = "Waiting for another real player to click Join!"
+            if (room.status == "WAITING") {
+                _statusBanner.value = "Waiting for real players to click Join!"
+            }
             return
         }
         viewModelScope.launch {
@@ -836,12 +873,25 @@ class SwipeArrowViewModel(
         }
     }
 
+    fun startOnlineMatchEarly() {
+        val room = _activeOnlineRoom.value ?: return
+        viewModelScope.launch {
+            val res = repository.startOnlineMatchNow(room)
+            res.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Wait for at least 1 real player to join first!"
+            }
+        }
+    }
+
     fun leaveOnlineMatchRoom() {
         val room = _activeOnlineRoom.value
         val uid = _activeProfile.value?.userId
         onlineRoomJob?.cancel()
         onlineRoomJob = null
+        onlineParticipantsJob?.cancel()
+        onlineParticipantsJob = null
         _activeOnlineRoom.value = null
+        _activeOnlineParticipants.value = emptyList()
         _currentScreen.value = AppScreen.PLAY_MATCH_SETUP
         if (room != null && room.status == "WAITING" && room.hostUid == uid) {
             viewModelScope.launch { repository.deleteMatchRoom(room.id) }
@@ -850,6 +900,7 @@ class SwipeArrowViewModel(
 
     private fun observeOnlineRoom(roomId: String) {
         onlineRoomJob?.cancel()
+        onlineParticipantsJob?.cancel()
         onlineRoomJob = viewModelScope.launch {
             repository.observeMatchRoom(roomId)
                 .catch { err ->
@@ -858,6 +909,15 @@ class SwipeArrowViewModel(
                     _statusBanner.value = fsErr?.message ?: err.message
                 }
                 .collect { _activeOnlineRoom.value = it }
+        }
+        onlineParticipantsJob = viewModelScope.launch {
+            repository.observeMatchParticipants(roomId)
+                .catch { err ->
+                    val fsErr = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && err is CancellationException) throw err
+                    _statusBanner.value = fsErr?.message ?: err.message
+                }
+                .collect { _activeOnlineParticipants.value = it }
         }
     }
 
@@ -873,10 +933,15 @@ class SwipeArrowViewModel(
     ) {
         val room = _activeOnlineRoom.value ?: return
         val prof = _activeProfile.value ?: return
-        val isHost = room.hostUid == prof.userId
-        val currentScore = if (isHost) room.hostScore else room.guestScore
+        val participants = _activeOnlineParticipants.value
+        val me = participants.firstOrNull { it.userId == prof.userId }
+        val currentScore = me?.score ?: if (room.hostUid == prof.userId) room.hostScore else room.guestScore
         val newScore = currentScore + deltaScore
-        val oppScore = if (isHost) room.guestScore else room.hostScore
+        val topOppScore = participants
+            .filter { it.userId != prof.userId }
+            .maxOfOrNull { it.score }
+            ?: if (room.hostUid == prof.userId) room.guestScore else room.hostScore
+
         val diff = DifficultyTier.fromRaw(room.difficulty)
         val moneyGain = if (diff.isExtremeReward) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
 
@@ -895,7 +960,7 @@ class SwipeArrowViewModel(
         )
         checkAutoBadgesOnArrowSeen(arrow.rarity, room.startLevel)
 
-        if (finish && newScore > oppScore) {
+        if (finish && newScore > topOppScore) {
             _activeProfile.value?.let { latest ->
                 persistProfileUpdate(latest.copy(matchWins = latest.matchWins + 1L))
             }

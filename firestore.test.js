@@ -332,3 +332,114 @@ test("Match rooms allow host creation, guest join, and member score updates", as
     })
   );
 });
+
+test("Multi-screen 2-to-6 match rooms and levels 1-9999 enforce participant isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const now = pastDate();
+
+  const createBatch = aliceDb.batch();
+  const roomRef = aliceDb.collection("match_rooms").doc("room_multi");
+  createBatch.set(roomRef, {
+    hostUid: ALICE_UID,
+    hostName: "AlicePro",
+    hostLevel: 2500,
+    hostRole: "ADMIN",
+    hostBadges: ["Gold"],
+    memberUids: [ALICE_UID],
+    maxPlayers: 4,
+    difficulty: "CELESTIAL",
+    startLevel: 9999,
+    status: "WAITING",
+    hostScore: 0,
+    guestScore: 0,
+    seed: 987654,
+    createdAt: now,
+    updatedAt: now,
+  });
+  createBatch.set(roomRef.collection("participants").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    username: "AlicePro",
+    level: 2500,
+    role: "ADMIN",
+    badges: ["Gold"],
+    score: 0,
+    removedIds: [],
+    clearedBoard: false,
+    joinedAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(createBatch.commit());
+
+  // Bob joins 4-screen room (stays WAITING since 2 < 4)
+  const joinBatch = bobDb.batch();
+  const bobRoomRef = bobDb.collection("match_rooms").doc("room_multi");
+  joinBatch.update(bobRoomRef, {
+    guestUid: BOB_UID,
+    guestName: "BobPro",
+    guestLevel: 400,
+    guestRole: "PLAYER",
+    guestBadges: [],
+    memberUids: [ALICE_UID, BOB_UID],
+    status: "WAITING",
+    updatedAt: pastDate(500),
+  });
+  joinBatch.set(bobRoomRef.collection("participants").doc(BOB_UID), {
+    userId: BOB_UID,
+    username: "BobPro",
+    level: 400,
+    role: "PLAYER",
+    badges: [],
+    score: 0,
+    removedIds: [],
+    clearedBoard: false,
+    joinedAt: pastDate(500),
+    updatedAt: pastDate(500),
+  });
+  await assertSucceeds(joinBatch.commit());
+
+  // Non-member cannot write participant doc
+  await assertFails(
+    ownerDb.collection("match_rooms").doc("room_multi").collection("participants").doc(OWNER_UID).set({
+      userId: OWNER_UID,
+      username: "OwnerDude",
+      level: 1,
+      role: "PLAYER",
+      badges: [],
+      score: 0,
+      removedIds: [],
+      clearedBoard: false,
+      joinedAt: pastDate(300),
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Host starts match early with 2/4 players
+  await assertSucceeds(
+    roomRef.update({
+      status: "PLAYING",
+      updatedAt: pastDate(250),
+    })
+  );
+
+  // Bob updates his own live screen state; cannot update Alice's screen state
+  await assertSucceeds(
+    bobRoomRef.collection("participants").doc(BOB_UID).update({
+      score: 1200,
+      removedIds: [2, 5],
+      lastArrowId: 5,
+      clearedBoard: false,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    bobRoomRef.collection("participants").doc(ALICE_UID).update({
+      score: 99999,
+      removedIds: [1],
+      lastArrowId: 1,
+      clearedBoard: true,
+      updatedAt: pastDate(100),
+    })
+  );
+});

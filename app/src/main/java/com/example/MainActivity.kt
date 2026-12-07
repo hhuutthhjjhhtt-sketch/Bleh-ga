@@ -37,7 +37,7 @@ import com.example.ui.screens.GamePlayScreen
 import com.example.ui.screens.GoogleHandlePickerScreen
 import com.example.ui.screens.HomeMenuScreen
 import com.example.ui.screens.LeaderboardScreen
-import com.example.ui.screens.LocalTwoScreenDuelScreen
+import com.example.ui.screens.LocalMultiScreenDuelScreen
 import com.example.ui.screens.MatchSetupScreen
 import com.example.ui.screens.OnlineMatchArenaScreen
 import com.example.ui.screens.OwnerCommandsScreen
@@ -110,8 +110,10 @@ fun SwipeArrowAppRoot() {
     val duelState by viewModel.duelState.collectAsStateWithLifecycle()
     val selectedDifficulty by viewModel.selectedDifficulty.collectAsStateWithLifecycle()
     val selectedMatchLevel by viewModel.selectedMatchLevel.collectAsStateWithLifecycle()
+    val selectedScreenCount by viewModel.selectedScreenCount.collectAsStateWithLifecycle()
     val openMatchRooms by viewModel.openMatchRooms.collectAsStateWithLifecycle()
     val activeOnlineRoom by viewModel.activeOnlineRoom.collectAsStateWithLifecycle()
+    val activeOnlineParticipants by viewModel.activeOnlineParticipants.collectAsStateWithLifecycle()
 
     val currentLang = remember(settings.languageCode) { LanguageRegistry.findByCode(settings.languageCode) }
     val strings = remember(settings.languageCode) { LocalizedStrings.get(settings.languageCode) }
@@ -250,14 +252,16 @@ fun SwipeArrowAppRoot() {
                             myUserId = prof?.userId.orEmpty(),
                             selectedDifficulty = selectedDifficulty,
                             selectedLevel = selectedMatchLevel,
+                            selectedScreenCount = selectedScreenCount,
                             openRooms = openMatchRooms,
                             allPlayers = allPlayers,
                             customBadges = customBadges,
                             isGoogleSignedIn = isGoogleSignedIn,
                             onSelectDifficulty = viewModel::setMatchDifficulty,
                             onSelectLevel = viewModel::setMatchLevel,
+                            onSelectScreenCount = viewModel::setMatchScreenCount,
                             onRandomize = viewModel::randomizeDifficultyAndLevel,
-                            onStartLocalDuel = viewModel::startLocalTwoScreenDuel,
+                            onStartLocalDuel = viewModel::startLocalMultiScreenDuel,
                             onCreateOnlineRoom = viewModel::createOnlineMatchRoom,
                             onJoinOnlineRoom = viewModel::joinOnlineMatchRoom,
                             onBack = { viewModel.navigateTo(AppScreen.HOME) }
@@ -266,16 +270,15 @@ fun SwipeArrowAppRoot() {
 
                     AppScreen.PLAY_MATCH_LOCAL_DUEL -> {
                         if (prof != null) {
-                            LocalTwoScreenDuelScreen(
+                            LocalMultiScreenDuelScreen(
                                 strings = strings,
                                 profile = prof,
                                 duelState = duelState,
                                 canAccessStaffCommands = viewModel.canAccessStaffCommands(),
-                                onArrowTapPlayer1 = { arrow -> viewModel.onDuelArrowTap(1, arrow) },
-                                onArrowTapPlayer2 = { arrow -> viewModel.onDuelArrowTap(2, arrow) },
+                                onArrowTapPlayer = viewModel::onDuelArrowTap,
                                 onTogglePause = viewModel::toggleDuelPause,
                                 onOpenOwnerCommands = { viewModel.navigateTo(AppScreen.OWNER_COMMANDS) },
-                                onRematch = { viewModel.startLocalTwoScreenDuel(duelState.player2.name) },
+                                onRematch = { viewModel.startLocalMultiScreenDuel(duelState.players.drop(1).map { it.name }) },
                                 onExitMatch = { viewModel.navigateTo(AppScreen.HOME) }
                             )
                         }
@@ -287,10 +290,12 @@ fun SwipeArrowAppRoot() {
                                 strings = strings,
                                 profile = prof,
                                 room = activeOnlineRoom,
+                                participants = activeOnlineParticipants,
                                 allPlayers = allPlayers,
                                 customBadges = customBadges,
                                 onSubmitMove = viewModel::submitOnlineMatchMove,
                                 onBlockedTap = viewModel::playOnlineBlockedFeedback,
+                                onStartEarly = viewModel::startOnlineMatchEarly,
                                 onBack = viewModel::leaveOnlineMatchRoom
                             )
                         }
