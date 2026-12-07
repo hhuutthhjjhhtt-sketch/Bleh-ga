@@ -358,13 +358,19 @@ fun BadgeAvatar(
             null
         }
     }
-    val (color, icon) = when (badge.iconKey.lowercase()) {
-        "gold" -> MoltenGold to Icons.Rounded.EmojiEvents
-        "diamond" -> DiamondIce to Icons.Rounded.Diamond
-        "rainbow" -> RainbowMagenta to Icons.Rounded.AutoAwesome
-        "void" -> VoidViolet to Icons.Rounded.Bolt
-        "amethyst" -> AmethystGlow to Icons.Rounded.WorkspacePremium
-        "celestial" -> CelestialStar to Icons.Rounded.Star
+    val (color, icon) = when {
+        badge.iconKey.equals("owner", ignoreCase = true) ||
+            badge.name.equals("You are the choosen one", ignoreCase = true) -> MoltenGold to Icons.Rounded.Star
+        badge.iconKey.equals("co_owner", ignoreCase = true) ||
+            badge.name.equals("Um ok i guess", ignoreCase = true) -> AmethystGlow to Icons.Rounded.WorkspacePremium
+        badge.iconKey.equals("admin", ignoreCase = true) ||
+            badge.name.equals("Yay admin", ignoreCase = true) -> NeonCyan to Icons.Rounded.Shield
+        badge.iconKey.equals("gold", ignoreCase = true) -> MoltenGold to Icons.Rounded.EmojiEvents
+        badge.iconKey.equals("diamond", ignoreCase = true) -> DiamondIce to Icons.Rounded.Diamond
+        badge.iconKey.equals("rainbow", ignoreCase = true) -> RainbowMagenta to Icons.Rounded.AutoAwesome
+        badge.iconKey.equals("void", ignoreCase = true) -> VoidViolet to Icons.Rounded.Bolt
+        badge.iconKey.equals("amethyst", ignoreCase = true) -> AmethystGlow to Icons.Rounded.WorkspacePremium
+        badge.iconKey.equals("celestial", ignoreCase = true) -> CelestialStar to Icons.Rounded.Star
         else -> NeonCyan to Icons.Rounded.MilitaryTech
     }
     Box(

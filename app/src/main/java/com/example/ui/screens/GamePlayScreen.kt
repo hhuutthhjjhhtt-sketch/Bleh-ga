@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -54,9 +55,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.localization.AppStrings
+import com.example.model.GameEvent
 import com.example.model.LeaderboardEntry
 import com.example.model.MazeArrow
 import com.example.ui.components.ArrowMazeBoardView
+import com.example.ui.components.EventAnnouncementBanner
+import com.example.ui.components.EventAtmosphereBackground
+import com.example.ui.components.LevelCompletedConfettiOverlay
 import com.example.ui.components.RoleBadgePill
 import com.example.ui.components.formatCompact
 import com.example.ui.theme.CoinBadgeNavy
@@ -72,6 +77,8 @@ fun GamePlayScreen(
     strings: AppStrings,
     profile: LeaderboardEntry,
     state: LevelsGameState,
+    activeEvent: GameEvent,
+    eventSecondsRemaining: Int,
     canAccessStaffCommands: Boolean,
     onArrowTap: (MazeArrow) -> Unit,
     onHint: () -> Unit,
@@ -79,29 +86,33 @@ fun GamePlayScreen(
     onRestartLevel: () -> Unit,
     onTogglePause: () -> Unit,
     onOpenOwnerCommands: () -> Unit,
+    onOpenStaffEvents: () -> Unit,
     onPlayAgain: () -> Unit,
     onExitGame: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val isEventActive = activeEvent != GameEvent.NONE
 
     BackHandler { onExitGame() }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp)
-    ) {
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        EventAtmosphereBackground(activeEvent = activeEvent)
+
+        Box(
             modifier = Modifier
-                .widthIn(max = 560.dp)
                 .fillMaxSize()
-                .align(Alignment.TopCenter),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
             // Top Row: 3-Lines Menu Button (left) & Gold Coin Pill (right) — matches screenshot
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -152,6 +163,15 @@ fun GamePlayScreen(
                                 },
                                 modifier = Modifier.testTag("ingame_owner_commands")
                             )
+                            DropdownMenuItem(
+                                text = { Text("Run Events", color = Color(0xFFD8B4FE), fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFD8B4FE)) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenStaffEvents()
+                                },
+                                modifier = Modifier.testTag("ingame_run_events")
+                            )
                         }
                         HorizontalDivider()
                         DropdownMenuItem(
@@ -201,6 +221,11 @@ fun GamePlayScreen(
                 }
             }
 
+            EventAnnouncementBanner(
+                activeEvent = activeEvent,
+                timeRemainingSec = eventSecondsRemaining
+            )
+
             // Center Title, Level & 3 Hearts (matches screenshot)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -209,13 +234,13 @@ fun GamePlayScreen(
                 Text(
                     text = strings.appTitle,
                     style = MaterialTheme.typography.headlineMedium,
-                    color = CoralTitle,
+                    color = if (isEventActive) Color.White else CoralTitle,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
                     text = "${strings.level.uppercase()} ${state.currentLevel} • ${state.difficulty.displayName.uppercase()}",
                     style = MaterialTheme.typography.titleMedium,
-                    color = state.difficulty.accentColor,
+                    color = if (isEventActive) activeEvent.accentColor else state.difficulty.accentColor,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
@@ -242,18 +267,22 @@ fun GamePlayScreen(
                 Text(
                     text = "${state.speedLabel} • $timeFormatted • ${state.board.arrows.size} arrows",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (state.levelTimeRemainingSec <= 10) DemonCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (state.levelTimeRemainingSec <= 10) FontWeight.Bold else FontWeight.Normal
+                    color = when {
+                        state.levelTimeRemainingSec <= 10 -> DemonCrimson
+                        isEventActive -> Color(0xFFE9D5FF)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = if (state.levelTimeRemainingSec <= 10 || isEventActive) FontWeight.Bold else FontWeight.Normal
                 )
                 state.lastFeedback?.let { fb ->
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (isEventActive) Color.Black.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(99.dp)
                     ) {
                         Text(
                             text = fb,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isEventActive) Color.White else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                         )
                     }
@@ -369,6 +398,15 @@ fun GamePlayScreen(
                     }
                 }
             }
+        }
+
+        // Level Completed Confetti & +Bonus Seconds Popup
+        LevelCompletedConfettiOverlay(
+            completedLevel = state.completedLevelPopup?.completedLevel,
+            bonusSeconds = state.completedLevelPopup?.bonusSeconds ?: 0,
+            visible = state.completedLevelPopup != null,
+            nextLevel = state.completedLevelPopup?.nextLevel
+        )
         }
     }
 }

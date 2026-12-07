@@ -176,6 +176,12 @@ fun AuthScreen(
                 }
             }
 
+            Text(
+                text = "Sign up with Google to join Online Multi-Player (2–6 screens) & sync global leaderboards. Guest mode is for solo & offline split practice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                 shape = RoundedCornerShape(20.dp),

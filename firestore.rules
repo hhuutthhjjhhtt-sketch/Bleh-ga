@@ -151,6 +151,11 @@ service cloud.firestore {
              data.memberUids[0] is string &&
              data.difficulty in ['EASY', 'MEDIUM', 'HARD', 'EXTREME', 'DEMON', 'CELESTIAL'] &&
              data.startLevel is int && data.startLevel >= 1 && data.startLevel <= 9999 &&
+             (!('currentLevel' in data) || (data.currentLevel is int && data.currentLevel >= 1 && data.currentLevel <= 9999)) &&
+             (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 10 && data.durationSec <= 3600)) &&
+             (!('bonusSecondsTotal' in data) || (data.bonusSecondsTotal is int && data.bonusSecondsTotal >= 0 && data.bonusSecondsTotal <= 36000)) &&
+             (!('startedAtMillis' in data) || (data.startedAtMillis is int && data.startedAtMillis >= 0)) &&
+             (!('activeEvent' in data) || data.activeEvent in ['NONE', 'CELESTIAL', 'GOLDEN_RUSH', 'RAINBOW_STORM', 'VOID_ECLIPSE']) &&
              data.status in ['WAITING', 'PLAYING', 'FINISHED'] &&
              data.hostScore is int && data.hostScore >= 0 &&
              data.guestScore is int && data.guestScore >= 0 &&
@@ -330,7 +335,7 @@ service cloud.firestore {
                        incoming().memberUids.size() == 1 &&
                        incoming().status == 'WAITING' &&
                        incoming().keys().hasAll(['hostUid', 'hostName', 'hostLevel', 'hostRole', 'hostBadges', 'memberUids', 'difficulty', 'startLevel', 'status', 'hostScore', 'guestScore', 'seed', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['hostUid', 'hostName', 'hostLevel', 'hostRole', 'hostBadges', 'guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'maxPlayers', 'difficulty', 'startLevel', 'status', 'hostScore', 'guestScore', 'hostRemovedIds', 'guestRemovedIds', 'hostLastArrowId', 'guestLastArrowId', 'winnerUid', 'seed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostUid', 'hostName', 'hostLevel', 'hostRole', 'hostBadges', 'guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'maxPlayers', 'difficulty', 'startLevel', 'currentLevel', 'durationSec', 'bonusSecondsTotal', 'startedAtMillis', 'activeEvent', 'status', 'hostScore', 'guestScore', 'hostRemovedIds', 'guestRemovedIds', 'hostLastArrowId', 'guestLastArrowId', 'winnerUid', 'seed', 'createdAt', 'updatedAt']) &&
                        isValidMatchRoom(incoming());
       allow update: if isSignedIn() &&
                        isValidId(roomId) &&
@@ -348,7 +353,7 @@ service cloud.firestore {
                            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
                            incoming().memberUids.size() <= (('maxPlayers' in existing() && existing().maxPlayers is int) ? existing().maxPlayers : 2) &&
                            incoming().status in ['WAITING', 'PLAYING'] &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'status', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestLevel', 'guestRole', 'guestBadges', 'memberUids', 'status', 'startedAtMillis', 'updatedAt'])
                          ) ||
                          (
                            // Host can start early once at least 2 real players have joined
@@ -356,30 +361,31 @@ service cloud.firestore {
                            request.auth.uid == existing().hostUid &&
                            existing().memberUids.size() >= 2 &&
                            incoming().status == 'PLAYING' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'startedAtMillis', 'updatedAt'])
                          ) ||
                          (
-                           // Host updating legacy score / finishing match
+                           // Host updating score / advancing level / finishing match
                            existing().status == 'PLAYING' &&
                            request.auth.uid == existing().hostUid &&
                            incoming().memberUids == existing().memberUids &&
                            incoming().status in ['PLAYING', 'FINISHED'] &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['hostScore', 'hostRemovedIds', 'hostLastArrowId', 'status', 'winnerUid', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['hostScore', 'hostRemovedIds', 'hostLastArrowId', 'currentLevel', 'bonusSecondsTotal', 'seed', 'status', 'winnerUid', 'updatedAt'])
                          ) ||
                          (
-                           // Guest updating legacy score / finishing match
+                           // Guest updating legacy score / advancing level / finishing match
                            existing().status == 'PLAYING' &&
                            request.auth.uid == existing().guestUid &&
                            incoming().memberUids == existing().memberUids &&
                            incoming().status in ['PLAYING', 'FINISHED'] &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['guestScore', 'guestRemovedIds', 'guestLastArrowId', 'status', 'winnerUid', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['guestScore', 'guestRemovedIds', 'guestLastArrowId', 'currentLevel', 'bonusSecondsTotal', 'seed', 'status', 'winnerUid', 'updatedAt'])
                          ) ||
                          (
-                           // Any joined member finishing the match
+                           // Any joined member advancing shared level or finishing the match
                            existing().status == 'PLAYING' &&
                            request.auth.uid in existing().memberUids &&
-                           incoming().status == 'FINISHED' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerUid', 'updatedAt'])
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().status in ['PLAYING', 'FINISHED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['currentLevel', 'bonusSecondsTotal', 'seed', 'status', 'winnerUid', 'updatedAt'])
                          )
                        );
       allow delete: if isSignedIn() && isValidId(roomId) && (existing().hostUid == request.auth.uid || isPrivilegedStaff());
@@ -402,12 +408,22 @@ service cloud.firestore {
         allow update: if isSignedIn() &&
                          isValidId(roomId) &&
                          isValidId(participantUid) &&
-                         request.auth.uid == participantUid &&
                          incoming().userId == existing().userId &&
                          incoming().joinedAt == existing().joinedAt &&
                          request.auth.uid in get(/databases/$(database)/documents/match_rooms/$(roomId)).data.memberUids &&
                          isValidMatchParticipant(incoming()) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['score', 'removedIds', 'lastArrowId', 'clearedBoard', 'updatedAt']);
+                         (
+                           (
+                             request.auth.uid == participantUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['score', 'removedIds', 'lastArrowId', 'clearedBoard', 'updatedAt'])
+                           ) ||
+                           (
+                             // Level advance reset across all screens when all players clear the current level
+                             incoming().removedIds.size() == 0 &&
+                             incoming().clearedBoard == false &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['removedIds', 'lastArrowId', 'clearedBoard', 'updatedAt'])
+                           )
+                         );
         allow delete: if isSignedIn() &&
                          isValidId(roomId) &&
                          isValidId(participantUid) &&

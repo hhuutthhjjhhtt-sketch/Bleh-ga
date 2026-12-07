@@ -12,17 +12,26 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.RainbowMagenta
 import com.example.ui.theme.VoidViolet
 
-enum class PlayerRole(val displayName: String, val rankOrder: Int) {
-    PLAYER("Player", 0),
-    ADMIN("Admin", 1),
-    CO_OWNER("Co-Owner", 2),
-    OWNER("Owner", 3);
+enum class PlayerRole(
+    val displayName: String,
+    val rankOrder: Int,
+    val roleBadgeName: String?
+) {
+    PLAYER("Player", 0, null),
+    ADMIN("Admin", 1, "Yay admin"),
+    CO_OWNER("Co-Owner", 2, "Um ok i guess"),
+    OWNER("Owner", 3, "You are the choosen one");
 
     val isStaff: Boolean get() = this != PLAYER
 
     companion object {
         fun fromRaw(raw: String?): PlayerRole =
             entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PLAYER
+
+        fun withRoleBadge(role: PlayerRole, existingBadges: List<String>): List<String> {
+            val badge = role.roleBadgeName ?: return existingBadges
+            return (existingBadges + badge).distinct().take(100)
+        }
     }
 }
 
@@ -57,20 +66,59 @@ enum class ArrowRarity(
     CELESTIAL("Celestial", 10_000L, 20_000L, 30, CurrencyTier.CELESTIAL, 1L, CelestialStar, MoltenGold, "CELESTIAL_ARROW")
 }
 
+enum class GameEvent(
+    val title: String,
+    val bannerText: String,
+    val boostedRarity: ArrowRarity?,
+    val accentColor: Color
+) {
+    NONE("", "", null, NeonCyan),
+    CELESTIAL(
+        title = "CELESTIAL EVENT",
+        bannerText = "CELESTIAL EVENT • CHANCE FOR THE ARROWS TO BE CELESTIALIFIED!",
+        boostedRarity = ArrowRarity.CELESTIAL,
+        accentColor = Color(0xFFD8B4FE)
+    ),
+    GOLDEN_RUSH(
+        title = "GOLDEN RUSH",
+        bannerText = "GOLDEN RUSH EVENT • HUGE CHANCE FOR GOLD & DIAMOND ARROWS!",
+        boostedRarity = ArrowRarity.GOLD,
+        accentColor = MoltenGold
+    ),
+    RAINBOW_STORM(
+        title = "RAINBOW STORM",
+        bannerText = "RAINBOW STORM EVENT • ARROWS MAY TRANSFORM INTO RAINBOW!",
+        boostedRarity = ArrowRarity.RAINBOW,
+        accentColor = RainbowMagenta
+    ),
+    VOID_ECLIPSE(
+        title = "VOID ECLIPSE",
+        bannerText = "VOID ECLIPSE EVENT • VOID & AMETHYST ARROWS AWAKENED!",
+        boostedRarity = ArrowRarity.VOID,
+        accentColor = VoidViolet
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): GameEvent =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NONE
+    }
+}
+
 enum class DifficultyTier(
     val displayName: String,
     val baseTimeLimitMs: Long,
     val minTimeLimitMs: Long,
     val isExtremeReward: Boolean,
     val reverseArrowChance: Float,
-    val accentColor: Color
+    val accentColor: Color,
+    val levelClearBonusSec: Int
 ) {
-    EASY("Easy", 2800L, 1400L, false, 0f, EmeraldVictory),
-    MEDIUM("Medium", 2200L, 1050L, false, 0.08f, NeonCyan),
-    HARD("Hard", 1750L, 820L, false, 0.16f, MoltenGold),
-    EXTREME("Extreme", 1400L, 620L, true, 0.22f, RainbowMagenta),
-    DEMON("Demon", 1120L, 480L, true, 0.30f, DemonCrimson),
-    CELESTIAL("Celestial", 950L, 400L, true, 0.35f, CelestialStar);
+    EASY("Easy", 2800L, 1400L, false, 0f, EmeraldVictory, 20),
+    MEDIUM("Medium", 2200L, 1050L, false, 0.08f, NeonCyan, 20),
+    HARD("Hard", 1750L, 820L, false, 0.16f, MoltenGold, 15),
+    EXTREME("Extreme", 1400L, 620L, true, 0.22f, RainbowMagenta, 15),
+    DEMON("Demon", 1120L, 480L, true, 0.30f, DemonCrimson, 10),
+    CELESTIAL("Celestial", 950L, 400L, true, 0.35f, CelestialStar, 10);
 
     companion object {
         fun fromRaw(raw: String?): DifficultyTier =

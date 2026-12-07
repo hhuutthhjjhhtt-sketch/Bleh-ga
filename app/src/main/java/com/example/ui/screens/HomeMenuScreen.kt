@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Leaderboard
@@ -63,10 +64,13 @@ import com.example.model.ArrowMazeGenerator
 import com.example.model.CustomBadge
 import com.example.model.DailyRewardCatalog
 import com.example.model.DifficultyTier
+import com.example.model.GameEvent
 import com.example.model.LeaderboardEntry
 import com.example.ui.components.ArrowMazeBoardView
 import com.example.ui.components.BadgeAvatar
 import com.example.ui.components.CurrencyStrip
+import com.example.ui.components.EventAnnouncementBanner
+import com.example.ui.components.EventAtmosphereBackground
 import com.example.ui.components.RoleBadgePill
 import com.example.ui.components.formatCompact
 import com.example.ui.theme.CoinBadgeNavy
@@ -81,11 +85,15 @@ import com.example.viewmodel.AppScreen
 fun HomeMenuScreen(
     strings: AppStrings,
     profile: LeaderboardEntry,
+    activeEvent: GameEvent,
+    eventSecondsRemaining: Int,
     canAccessStaffCommands: Boolean,
     isGoogleSignedIn: Boolean,
     dailyClaimInfo: Pair<Long, Long>,
     customBadges: List<CustomBadge>,
     onNavigate: (AppScreen) -> Unit,
+    onOpenOwnerCommands: () -> Unit,
+    onOpenStaffEvents: () -> Unit,
     onPlayLevels: () -> Unit,
     onClaimDailyReward: () -> Unit,
     onSignOutOrExit: () -> Unit
@@ -96,12 +104,10 @@ fun HomeMenuScreen(
     val nextDayIdx = (dailyClaimInfo.second % DailyRewardCatalog.sevenDayRewards.size).toInt()
     val nextDaily = DailyRewardCatalog.sevenDayRewards[nextDayIdx]
     val previewBoard = remember { ArrowMazeGenerator.generateSolvableMaze(1L, DifficultyTier.EASY, seed = 42L) }
+    val isEventActive = activeEvent != GameEvent.NONE
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        EventAtmosphereBackground(activeEvent = activeEvent)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -152,9 +158,18 @@ fun HomeMenuScreen(
                                 leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = MoltenGold) },
                                 onClick = {
                                     menuExpanded = false
-                                    onNavigate(AppScreen.OWNER_COMMANDS)
+                                    onOpenOwnerCommands()
                                 },
                                 modifier = Modifier.testTag("menu_owner_commands")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Run Events", color = SlidePurple, fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = SlidePurple) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenStaffEvents()
+                                },
+                                modifier = Modifier.testTag("menu_run_events")
                             )
                         }
                         HorizontalDivider()
@@ -174,7 +189,12 @@ fun HomeMenuScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(CountryRegistry.countryCodeToFlag(profile.countryCode), fontSize = 18.sp)
-                    Text(profile.username, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        profile.username,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isEventActive) Color.White else MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.Bold
+                    )
                     RoleBadgePill(profile.playerRole)
                 }
 
@@ -198,6 +218,11 @@ fun HomeMenuScreen(
                 }
             }
 
+            EventAnnouncementBanner(
+                activeEvent = activeEvent,
+                timeRemainingSec = eventSecondsRemaining
+            )
+
             // Clean Minimal Hero Title + Mini Preview Board
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -206,13 +231,14 @@ fun HomeMenuScreen(
                 Text(
                     text = strings.appTitle,
                     style = MaterialTheme.typography.displayLarge,
-                    color = CoralTitle,
+                    color = if (isEventActive) Color.White else CoralTitle,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
                     text = "${strings.level.uppercase()} ${profile.level}",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isEventActive) activeEvent.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
             }
@@ -249,12 +275,20 @@ fun HomeMenuScreen(
             OutlinedButton(
                 onClick = { onNavigate(AppScreen.PLAY_MATCH_SETUP) },
                 shape = RoundedCornerShape(18.dp),
+                colors = if (isEventActive) {
+                    ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color.Black.copy(alpha = 0.28f),
+                        contentColor = Color.White
+                    )
+                } else {
+                    ButtonDefaults.outlinedButtonColors()
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
                     .testTag("play_match_button")
             ) {
-                Icon(Icons.Rounded.SportsEsports, contentDescription = null, tint = ElectricBlue)
+                Icon(Icons.Rounded.SportsEsports, contentDescription = null, tint = if (isEventActive) activeEvent.accentColor else ElectricBlue)
                 Spacer(Modifier.size(8.dp))
                 Text(strings.playMatch, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
@@ -294,7 +328,7 @@ fun HomeMenuScreen(
                         icon = Icons.Rounded.AdminPanelSettings,
                         accent = MoltenGold,
                         modifier = Modifier.weight(1f).testTag("home_owner_commands_card"),
-                        onClick = { onNavigate(AppScreen.OWNER_COMMANDS) }
+                        onClick = onOpenOwnerCommands
                     )
                 } else {
                     SimpleTile(

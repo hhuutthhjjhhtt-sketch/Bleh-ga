@@ -31,8 +31,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -41,8 +45,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -62,10 +68,14 @@ import com.example.localization.CountryRegistry
 import com.example.model.ArrowRarity
 import com.example.model.CurrencyTier
 import com.example.model.CustomBadge
+import com.example.model.GameEvent
 import com.example.model.LeaderboardEntry
 import com.example.model.PlayerRole
 import com.example.ui.components.BadgeAvatar
+import com.example.ui.components.EventAnnouncementBanner
 import com.example.ui.components.RoleBadgePill
+import com.example.ui.theme.AmethystGlow
+import com.example.ui.theme.DemonCrimson
 import com.example.ui.theme.MoltenGold
 import com.example.ui.theme.NeonCyan
 import java.io.ByteArrayOutputStream
@@ -77,18 +87,22 @@ fun OwnerCommandsScreen(
     currentProfile: LeaderboardEntry,
     allPlayers: List<LeaderboardEntry>,
     customBadges: List<CustomBadge>,
+    activeEvent: GameEvent,
+    eventSecondsRemaining: Int,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
     onSetLevel: (LeaderboardEntry, Long) -> Unit,
     onSetMoney: (LeaderboardEntry, Long) -> Unit,
     onSetCurrency: (LeaderboardEntry, CurrencyTier, Long) -> Unit,
     onGrantAllSkins: (LeaderboardEntry) -> Unit,
     onForceNextRarity: (ArrowRarity) -> Unit,
+    onTriggerEvent: (GameEvent, Int) -> Unit,
     onGrantRole: (LeaderboardEntry, PlayerRole) -> Unit,
     onCreateBadge: (String, String, String, String?, String) -> Unit,
     onGrantBadgeToPlayer: (LeaderboardEntry, String) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var targetPlayer by remember(allPlayers, currentProfile) {
         mutableStateOf(allPlayers.firstOrNull { it.id == currentProfile.id } ?: currentProfile)
@@ -98,6 +112,7 @@ fun OwnerCommandsScreen(
     var moneyInput by remember { mutableStateOf(currentProfile.money.toString()) }
     var selectedTier by remember { mutableStateOf(CurrencyTier.DIAMOND) }
     var tierAmountInput by remember { mutableStateOf("100") }
+    var selectedEventDurationSec by remember { mutableIntStateOf(90) }
 
     // Custom badge creation fields
     var badgeName by remember { mutableStateOf("") }
@@ -154,10 +169,16 @@ fun OwnerCommandsScreen(
                 color = NeonCyan
             )
 
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Commands") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Players & Roles") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Badges") })
+            ScrollableTabRow(selectedTabIndex = selectedTab.coerceIn(0, 3), edgePadding = 4.dp) {
+                Tab(selected = selectedTab == 0, onClick = { onSelectTab(0) }, text = { Text("Commands") })
+                Tab(selected = selectedTab == 1, onClick = { onSelectTab(1) }, text = { Text("Players & Roles") })
+                Tab(selected = selectedTab == 2, onClick = { onSelectTab(2) }, text = { Text("Badges") })
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { onSelectTab(3) },
+                    text = { Text("Events") },
+                    modifier = Modifier.testTag("tab_staff_events")
+                )
             }
 
             Column(
@@ -261,6 +282,40 @@ fun OwnerCommandsScreen(
                                 }
                             }
                         }
+
+                        // Trigger Global Visual & Rarity Events
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Live Events (${if (activeEvent == GameEvent.NONE) "None Active" else activeEvent.title})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    OutlinedButton(onClick = { onSelectTab(3) }) {
+                                        Text("Events Tab")
+                                    }
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    GameEvent.entries.forEach { ev ->
+                                        FilterChip(
+                                            selected = activeEvent == ev,
+                                            onClick = { onTriggerEvent(ev, selectedEventDurationSec) },
+                                            label = { Text(if (ev == GameEvent.NONE) "End Event" else ev.title) },
+                                            modifier = Modifier.testTag("cmd_event_${ev.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     1 -> {
@@ -272,14 +327,24 @@ fun OwnerCommandsScreen(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text("Players: ${filteredPlayers.size}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                Text("Google: $googleCount • Guest: $guestCount", style = MaterialTheme.typography.bodyMedium)
-                                Text("Staff: $staffCount", style = MaterialTheme.typography.labelLarge, color = MoltenGold, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Players: ${filteredPlayers.size}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    Text("Google: $googleCount • Guest: $guestCount", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Staff: $staffCount", style = MaterialTheme.typography.labelLarge, color = MoltenGold, fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = "Role Badges: Admin → \"Yay admin\" • Co-Owner → \"Um ok i guess\" • Owner → \"You are the choosen one\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeonCyan
+                                )
                             }
                         }
 
@@ -454,6 +519,123 @@ fun OwnerCommandsScreen(
                                     }
                                     Button(onClick = { onGrantBadgeToPlayer(targetPlayer, badge.name) }) {
                                         Text("Give")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    3 -> {
+                        // Staff Run Events Tab (Owner, Co-Owner, Admin)
+                        EventAnnouncementBanner(
+                            activeEvent = activeEvent,
+                            timeRemainingSec = eventSecondsRemaining
+                        )
+
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AmethystGlow)
+                                    Text(
+                                        text = "Staff Event Launcher (${currentProfile.playerRole.displayName})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "Run Celestial, Golden Rush, Rainbow Storm, or Void Eclipse for Levels & Multi-Player lobbies.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text("Event Duration:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(30, 60, 90, 180, 300).forEach { sec ->
+                                        FilterChip(
+                                            selected = selectedEventDurationSec == sec,
+                                            onClick = { selectedEventDurationSec = sec },
+                                            label = { Text("${sec}s") },
+                                            modifier = Modifier.testTag("event_duration_$sec")
+                                        )
+                                    }
+                                }
+                                if (activeEvent != GameEvent.NONE) {
+                                    OutlinedButton(
+                                        onClick = { onTriggerEvent(GameEvent.NONE, 0) },
+                                        modifier = Modifier.fillMaxWidth().testTag("end_active_event_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.StopCircle, contentDescription = null, tint = DemonCrimson)
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("End ${activeEvent.title} Now", color = DemonCrimson, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        GameEvent.entries.filter { it != GameEvent.NONE }.forEach { ev ->
+                            val isRunning = activeEvent == ev
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isRunning) ev.accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                border = if (isRunning) androidx.compose.foundation.BorderStroke(1.5.dp, ev.accentColor) else null,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = ev.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = ev.accentColor,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        ev.boostedRarity?.let { boosted ->
+                                            Surface(
+                                                color = boosted.primaryColor.copy(alpha = 0.2f),
+                                                shape = RoundedCornerShape(99.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Boosts ${boosted.displayName} Arrows",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = boosted.primaryColor,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = ev.bannerText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(
+                                        onClick = { onTriggerEvent(ev, selectedEventDurationSec) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ev.accentColor,
+                                            contentColor = Color(0xFF0E1324)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("run_event_${ev.name.lowercase()}")
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(
+                                            text = if (isRunning) "Restart ${ev.title} (${selectedEventDurationSec}s)" else "Run ${ev.title} (${selectedEventDurationSec}s)",
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }

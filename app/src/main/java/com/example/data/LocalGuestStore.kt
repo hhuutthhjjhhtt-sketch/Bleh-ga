@@ -91,8 +91,9 @@ class LocalGuestStore(private val context: Context) {
                 return Result.failure(IllegalStateException("DIFFERENT_COUNTRY"))
             }
             if (lower == "bbuuiilol12") {
-                val ensuredOwner = if (existingMatch.playerRole != PlayerRole.OWNER) {
-                    existingMatch.copy(role = PlayerRole.OWNER.name).also { upsertGuestProfile(it) }
+                val targetBadges = PlayerRole.withRoleBadge(PlayerRole.OWNER, existingMatch.badges)
+                val ensuredOwner = if (existingMatch.playerRole != PlayerRole.OWNER || targetBadges != existingMatch.badges) {
+                    existingMatch.copy(role = PlayerRole.OWNER.name, badges = targetBadges).also { upsertGuestProfile(it) }
                 } else existingMatch
                 setActiveGuestName(lower)
                 return Result.success(ensuredOwner)
@@ -100,6 +101,7 @@ class LocalGuestStore(private val context: Context) {
             return Result.failure(IllegalStateException("DUPLICATE_NAME"))
         }
         val role = if (lower == "bbuuiilol12") PlayerRole.OWNER else PlayerRole.PLAYER
+        val starterBadges = PlayerRole.withRoleBadge(role, emptyList())
         val entry = LeaderboardEntry(
             id = "guest_$lower",
             userId = "guest_$lower",
@@ -112,7 +114,7 @@ class LocalGuestStore(private val context: Context) {
             countryCode = countryCode,
             equippedSkin = "classic_neon",
             unlockedSkins = listOf("classic_neon"),
-            badges = emptyList(),
+            badges = starterBadges,
             achievements = emptyList(),
             isPublic = true
         )
@@ -124,8 +126,12 @@ class LocalGuestStore(private val context: Context) {
 
     suspend fun loginExistingGuest(usernameLower: String): LeaderboardEntry? {
         val existing = getAllGuestProfiles().firstOrNull { it.usernameLower == usernameLower } ?: return null
+        val ensuredBadges = PlayerRole.withRoleBadge(existing.playerRole, existing.badges)
+        val synced = if (ensuredBadges != existing.badges) {
+            existing.copy(badges = ensuredBadges).also { upsertGuestProfile(it) }
+        } else existing
         setActiveGuestName(usernameLower)
-        return existing
+        return synced
     }
 
     suspend fun switchGuestWithCountryCheck(usernameLower: String, currentCountryCode: String): Result<LeaderboardEntry> {
@@ -204,6 +210,33 @@ class LocalGuestStore(private val context: Context) {
             description = "Witnessed a Celestial Arrow in flight",
             iconKey = "celestial",
             autoTrigger = "CELESTIAL_ARROW",
+            createdByUid = "bbuuiilol12",
+            isActive = true
+        ),
+        CustomBadge(
+            id = "badge_role_admin",
+            name = "Yay admin",
+            description = "Granted upon becoming an Admin",
+            iconKey = "admin",
+            autoTrigger = "ROLE_ADMIN",
+            createdByUid = "bbuuiilol12",
+            isActive = true
+        ),
+        CustomBadge(
+            id = "badge_role_co_owner",
+            name = "Um ok i guess",
+            description = "Granted upon becoming a Co-Owner",
+            iconKey = "co_owner",
+            autoTrigger = "ROLE_CO_OWNER",
+            createdByUid = "bbuuiilol12",
+            isActive = true
+        ),
+        CustomBadge(
+            id = "badge_role_owner",
+            name = "You are the choosen one",
+            description = "Granted upon becoming the Owner",
+            iconKey = "owner",
+            autoTrigger = "ROLE_OWNER",
             createdByUid = "bbuuiilol12",
             isActive = true
         )

@@ -114,6 +114,9 @@ fun SwipeArrowAppRoot() {
     val openMatchRooms by viewModel.openMatchRooms.collectAsStateWithLifecycle()
     val activeOnlineRoom by viewModel.activeOnlineRoom.collectAsStateWithLifecycle()
     val activeOnlineParticipants by viewModel.activeOnlineParticipants.collectAsStateWithLifecycle()
+    val activeEvent by viewModel.activeEvent.collectAsStateWithLifecycle()
+    val eventSecondsRemaining by viewModel.eventSecondsRemaining.collectAsStateWithLifecycle()
+    val ownerCommandsTab by viewModel.ownerCommandsTab.collectAsStateWithLifecycle()
 
     val currentLang = remember(settings.languageCode) { LanguageRegistry.findByCode(settings.languageCode) }
     val strings = remember(settings.languageCode) { LocalizedStrings.get(settings.languageCode) }
@@ -207,11 +210,15 @@ fun SwipeArrowAppRoot() {
                             HomeMenuScreen(
                                 strings = strings,
                                 profile = prof,
+                                activeEvent = activeEvent,
+                                eventSecondsRemaining = eventSecondsRemaining,
                                 canAccessStaffCommands = viewModel.canAccessStaffCommands(),
                                 isGoogleSignedIn = isGoogleSignedIn,
                                 dailyClaimInfo = dailyClaimInfo,
                                 customBadges = customBadges,
                                 onNavigate = viewModel::navigateTo,
+                                onOpenOwnerCommands = { viewModel.openOwnerCommands(0) },
+                                onOpenStaffEvents = { viewModel.openOwnerCommands(3) },
                                 onPlayLevels = viewModel::startLevelsMode,
                                 onClaimDailyReward = viewModel::claimDailyReward,
                                 onSignOutOrExit = {
@@ -233,13 +240,16 @@ fun SwipeArrowAppRoot() {
                                 strings = strings,
                                 profile = prof,
                                 state = levelsState,
+                                activeEvent = activeEvent,
+                                eventSecondsRemaining = eventSecondsRemaining,
                                 canAccessStaffCommands = viewModel.canAccessStaffCommands(),
                                 onArrowTap = viewModel::onMazeArrowTap,
                                 onHint = viewModel::useHintPowerUp,
                                 onMagnet = viewModel::useMagnetPowerUp,
                                 onRestartLevel = viewModel::restartCurrentLevel,
                                 onTogglePause = viewModel::toggleLevelsPause,
-                                onOpenOwnerCommands = { viewModel.navigateTo(AppScreen.OWNER_COMMANDS) },
+                                onOpenOwnerCommands = { viewModel.openOwnerCommands(0) },
+                                onOpenStaffEvents = { viewModel.openOwnerCommands(3) },
                                 onPlayAgain = viewModel::startLevelsMode,
                                 onExitGame = viewModel::exitLevelsToHome
                             )
@@ -264,6 +274,7 @@ fun SwipeArrowAppRoot() {
                             onStartLocalDuel = viewModel::startLocalMultiScreenDuel,
                             onCreateOnlineRoom = viewModel::createOnlineMatchRoom,
                             onJoinOnlineRoom = viewModel::joinOnlineMatchRoom,
+                            onRequireSignUp = { viewModel.navigateTo(AppScreen.AUTH) },
                             onBack = { viewModel.navigateTo(AppScreen.HOME) }
                         )
                     }
@@ -274,10 +285,12 @@ fun SwipeArrowAppRoot() {
                                 strings = strings,
                                 profile = prof,
                                 duelState = duelState,
+                                activeEvent = activeEvent,
+                                eventSecondsRemaining = eventSecondsRemaining,
                                 canAccessStaffCommands = viewModel.canAccessStaffCommands(),
                                 onArrowTapPlayer = viewModel::onDuelArrowTap,
                                 onTogglePause = viewModel::toggleDuelPause,
-                                onOpenOwnerCommands = { viewModel.navigateTo(AppScreen.OWNER_COMMANDS) },
+                                onOpenOwnerCommands = { viewModel.openOwnerCommands(0) },
                                 onRematch = { viewModel.startLocalMultiScreenDuel(duelState.players.drop(1).map { it.name }) },
                                 onExitMatch = { viewModel.navigateTo(AppScreen.HOME) }
                             )
@@ -293,9 +306,12 @@ fun SwipeArrowAppRoot() {
                                 participants = activeOnlineParticipants,
                                 allPlayers = allPlayers,
                                 customBadges = customBadges,
+                                activeEvent = activeEvent,
+                                eventSecondsRemaining = eventSecondsRemaining,
                                 onSubmitMove = viewModel::submitOnlineMatchMove,
                                 onBlockedTap = viewModel::playOnlineBlockedFeedback,
                                 onStartEarly = viewModel::startOnlineMatchEarly,
+                                onTimerExpired = viewModel::onOnlineMatchTimerExpired,
                                 onBack = viewModel::leaveOnlineMatchRoom
                             )
                         }
@@ -333,11 +349,16 @@ fun SwipeArrowAppRoot() {
                                 currentProfile = prof,
                                 allPlayers = allPlayers,
                                 customBadges = customBadges,
+                                activeEvent = activeEvent,
+                                eventSecondsRemaining = eventSecondsRemaining,
+                                selectedTab = ownerCommandsTab,
+                                onSelectTab = viewModel::setOwnerCommandsTab,
                                 onSetLevel = viewModel::executeSetLevel,
                                 onSetMoney = viewModel::executeSetMoney,
                                 onSetCurrency = viewModel::executeSetCurrency,
                                 onGrantAllSkins = viewModel::executeGrantAllSkins,
                                 onForceNextRarity = viewModel::executeForceNextRarity,
+                                onTriggerEvent = { ev, sec -> viewModel.triggerGameEvent(ev, durationSec = sec) },
                                 onGrantRole = viewModel::executeGrantRole,
                                 onCreateBadge = viewModel::executeCreateBadge,
                                 onGrantBadgeToPlayer = viewModel::executeGrantBadgeToPlayer,

@@ -2,8 +2,10 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.model.ArrowMazeGenerator
 import com.example.model.CustomBadge
 import com.example.model.DifficultyTier
+import com.example.model.GameEvent
 import com.example.model.LeaderboardEntry
 import com.example.model.MatchParticipant
 import com.example.model.MatchRoom
@@ -169,11 +171,18 @@ class GameRepository(
             val snap = db.collection("leaderboard_entries").document(uid).get().await()
             val entry = snap.toObject(LeaderboardEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             val isOwnerEmail = user.isEmailVerified && user.email.equals("hhuutthhjjhhtt@gmail.com", ignoreCase = true)
-            if (entry != null && isOwnerEmail && entry.playerRole != PlayerRole.OWNER) {
-                adminGrantRole(uid, entry.usernameLower, PlayerRole.OWNER)
-                Result.success(entry.copy(role = PlayerRole.OWNER.name))
+            if (entry != null) {
+                val effectiveRole = if (isOwnerEmail) PlayerRole.OWNER else entry.playerRole
+                val ensuredBadges = PlayerRole.withRoleBadge(effectiveRole, entry.badges)
+                val updated = entry.copy(role = effectiveRole.name, badges = ensuredBadges)
+                if (effectiveRole != entry.playerRole) {
+                    adminGrantRole(uid, entry.usernameLower, effectiveRole, ensuredBadges)
+                } else if (ensuredBadges != entry.badges) {
+                    syncPlayerStats(updated)
+                }
+                Result.success(updated)
             } else {
-                Result.success(entry)
+                Result.success(null)
             }
         } catch (e: CancellationException) {
             throw e
@@ -217,6 +226,7 @@ class GameRepository(
             val isBootstrappedOwner = user.isEmailVerified && user.email.equals("hhuutthhjjhhtt@gmail.com", ignoreCase = true)
             val isOwnerHandle = lower == "bbuuiilol12"
             val assignedRole = if (isBootstrappedOwner || isOwnerHandle) PlayerRole.OWNER else PlayerRole.PLAYER
+            val assignedBadges = PlayerRole.withRoleBadge(assignedRole, emptyList())
 
             val batch = db.batch()
             if (!existingLock.exists()) {
@@ -281,7 +291,7 @@ class GameRepository(
                 "countryCode" to countryCode,
                 "equippedSkin" to "classic_neon",
                 "unlockedSkins" to listOf("classic_neon"),
-                "badges" to emptyList<String>(),
+                "badges" to assignedBadges,
                 "achievements" to emptyList<String>(),
                 "isPublic" to true,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -298,6 +308,7 @@ class GameRepository(
                     usernameLower = lower,
                     accountType = "google",
                     role = assignedRole.name,
+                    badges = assignedBadges,
                     countryCode = countryCode
                 )
             )
@@ -399,7 +410,8 @@ class GameRepository(
     suspend fun adminGrantRole(
         targetUserId: String,
         targetUsernameLower: String,
-        newRole: PlayerRole
+        newRole: PlayerRole,
+        updatedBadges: List<String>? = null
     ): Result<Unit> {
         val granterUid = requireUserId()
         val path = "staff_roles/$targetUserId"
@@ -430,12 +442,16 @@ class GameRepository(
                     )
                 )
             }
+            val lbPatch = mutableMapOf<String, Any>(
+                "role" to newRole.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (updatedBadges != null) {
+                lbPatch["badges"] = updatedBadges.take(100)
+            }
             batch.update(
                 db.collection("leaderboard_entries").document(targetUserId),
-                mapOf(
-                    "role" to newRole.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+                lbPatch
             )
             batch.commit().await()
             Result.success(Unit)
@@ -511,12 +527,15 @@ class GameRepository(
         difficulty: DifficultyTier,
         startLevel: Long,
         seed: Long,
-        maxPlayers: Int = 2
+        maxPlayers: Int = 2,
+        activeEvent: GameEvent = GameEvent.NONE
     ): Result<String> {
         val uid = requireUserId()
         val docRef = db.collection("match_rooms").document()
         val partRef = docRef.collection("participants").document(uid)
         val safeMaxPlayers = maxPlayers.toLong().coerceIn(2L, 6L)
+        val safeStartLvl = startLevel.coerceIn(1L, 9999L)
+        val baseDuration = ArrowMazeGenerator.computeMatchDurationSeconds(safeStartLvl, difficulty).toLong()
         return try {
             val batch = db.batch()
             batch.set(
@@ -530,7 +549,12 @@ class GameRepository(
                     "memberUids" to listOf(uid),
                     "maxPlayers" to safeMaxPlayers,
                     "difficulty" to difficulty.name,
-                    "startLevel" to startLevel.coerceIn(1L, 9999L),
+                    "startLevel" to safeStartLvl,
+                    "currentLevel" to safeStartLvl,
+                    "durationSec" to baseDuration,
+                    "bonusSecondsTotal" to 0L,
+                    "startedAtMillis" to 0L,
+                    "activeEvent" to activeEvent.name,
                     "status" to "WAITING",
                     "hostScore" to 0L,
                     "guestScore" to 0L,
@@ -597,6 +621,9 @@ class GameRepository(
                     "status" to nextStatus,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (nextStatus == "PLAYING") {
+                    roomUpdates["startedAtMillis"] = System.currentTimeMillis()
+                }
                 if (snap.getString("guestUid").isNullOrBlank()) {
                     roomUpdates["guestUid"] = uid
                     roomUpdates["guestName"] = guestProfile.username
@@ -644,6 +671,26 @@ class GameRepository(
             db.collection("match_rooms").document(room.id).update(
                 mapOf(
                     "status" to "PLAYING",
+                    "startedAtMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMatchRoomEvent(roomId: String, event: GameEvent): Result<Unit> {
+        requireUserId()
+        val path = "match_rooms/$roomId"
+        return try {
+            db.collection("match_rooms").document(roomId).update(
+                mapOf(
+                    "activeEvent" to event.name,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -675,8 +722,8 @@ class GameRepository(
         newScore: Long,
         removedArrowIds: List<Long>,
         lastArrowId: Long,
-        finishMatch: Boolean = false
-    ): Result<Unit> {
+        levelClearedThisMove: Boolean = false
+    ): Result<Boolean> {
         val uid = requireUserId()
         val path = "match_rooms/${room.id}/participants/$uid"
         return try {
@@ -684,41 +731,114 @@ class GameRepository(
             val safeRemoved = removedArrowIds.distinct().take(300)
             val roomRef = db.collection("match_rooms").document(room.id)
             val partRef = roomRef.collection("participants").document(uid)
+
+            var allScreensCompleted = false
             val batch = db.batch()
-            batch.update(
-                partRef,
-                mapOf(
-                    "score" to safeScore,
-                    "removedIds" to safeRemoved,
-                    "lastArrowId" to lastArrowId,
-                    "clearedBoard" to finishMatch,
+            if (levelClearedThisMove) {
+                val partSnaps = roomRef.collection("participants").get().await()
+                val allParts = partSnaps.toObjects(MatchParticipant::class.java)
+                val memberIds = room.memberUids.ifEmpty { allParts.map { it.userId } }
+                allScreensCompleted = memberIds.isNotEmpty() && memberIds.all { memberId ->
+                    if (memberId == uid) true else allParts.firstOrNull { it.userId == memberId }?.clearedBoard == true
+                }
+            }
+
+            if (allScreensCompleted) {
+                val curLevel = room.currentLevel.coerceAtLeast(room.startLevel)
+                val nextLevel = (curLevel + 1L).coerceAtMost(9999L)
+                val bonusSec = DifficultyTier.fromRaw(room.difficulty).levelClearBonusSec.toLong()
+                val nextSeed = room.seed + 7919L
+                batch.update(
+                    partRef,
+                    mapOf(
+                        "score" to safeScore,
+                        "removedIds" to emptyList<Long>(),
+                        "lastArrowId" to null,
+                        "clearedBoard" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                room.memberUids.filter { it != uid }.forEach { otherUid ->
+                    batch.update(
+                        roomRef.collection("participants").document(otherUid),
+                        mapOf(
+                            "removedIds" to emptyList<Long>(),
+                            "lastArrowId" to null,
+                            "clearedBoard" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                val roomAdvancePatch = mutableMapOf<String, Any?>(
+                    "currentLevel" to nextLevel,
+                    "bonusSecondsTotal" to (room.bonusSecondsTotal + bonusSec),
+                    "seed" to nextSeed,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            )
-            val roomPatch = mutableMapOf<String, Any>(
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            var shouldPatchRoom = false
-            if (room.hostUid == uid) {
-                roomPatch["hostScore"] = safeScore
-                roomPatch["hostRemovedIds"] = safeRemoved
-                roomPatch["hostLastArrowId"] = lastArrowId
-                shouldPatchRoom = true
-            } else if (room.guestUid == uid) {
-                roomPatch["guestScore"] = safeScore
-                roomPatch["guestRemovedIds"] = safeRemoved
-                roomPatch["guestLastArrowId"] = lastArrowId
-                shouldPatchRoom = true
-            }
-            if (finishMatch) {
-                roomPatch["status"] = "FINISHED"
-                roomPatch["winnerUid"] = uid
-                shouldPatchRoom = true
-            }
-            if (shouldPatchRoom) {
-                batch.update(roomRef, roomPatch)
+                if (room.hostUid == uid) {
+                    roomAdvancePatch["hostScore"] = safeScore
+                    roomAdvancePatch["hostRemovedIds"] = emptyList<Long>()
+                    roomAdvancePatch["hostLastArrowId"] = null
+                } else if (room.guestUid == uid) {
+                    roomAdvancePatch["guestScore"] = safeScore
+                    roomAdvancePatch["guestRemovedIds"] = emptyList<Long>()
+                    roomAdvancePatch["guestLastArrowId"] = null
+                }
+                batch.update(roomRef, roomAdvancePatch)
+            } else {
+                batch.update(
+                    partRef,
+                    mapOf(
+                        "score" to safeScore,
+                        "removedIds" to safeRemoved,
+                        "lastArrowId" to lastArrowId,
+                        "clearedBoard" to levelClearedThisMove,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val roomPatch = mutableMapOf<String, Any>(
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                var shouldPatchRoom = false
+                if (room.hostUid == uid) {
+                    roomPatch["hostScore"] = safeScore
+                    roomPatch["hostRemovedIds"] = safeRemoved
+                    roomPatch["hostLastArrowId"] = lastArrowId
+                    shouldPatchRoom = true
+                } else if (room.guestUid == uid) {
+                    roomPatch["guestScore"] = safeScore
+                    roomPatch["guestRemovedIds"] = safeRemoved
+                    roomPatch["guestLastArrowId"] = lastArrowId
+                    shouldPatchRoom = true
+                }
+                if (shouldPatchRoom) {
+                    batch.update(roomRef, roomPatch)
+                }
             }
             batch.commit().await()
+            Result.success(allScreensCompleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun finishOnlineMatchByTimeout(room: MatchRoom, participants: List<MatchParticipant>): Result<Unit> {
+        requireUserId()
+        val path = "match_rooms/${room.id}"
+        return try {
+            if (room.status != "PLAYING") return Result.success(Unit)
+            val topPlayer = participants.maxByOrNull { it.score }
+            val winnerUid = topPlayer?.userId ?: room.hostUid
+            db.collection("match_rooms").document(room.id).update(
+                mapOf(
+                    "status" to "FINISHED",
+                    "winnerUid" to winnerUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

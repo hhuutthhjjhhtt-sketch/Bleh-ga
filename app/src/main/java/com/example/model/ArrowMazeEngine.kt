@@ -99,7 +99,8 @@ object ArrowMazeGenerator {
         level: Long,
         difficulty: DifficultyTier = DifficultyTier.EASY,
         forcedRarity: ArrowRarity? = null,
-        seed: Long? = null
+        seed: Long? = null,
+        activeEvent: GameEvent = GameEvent.NONE
     ): ArrowMazeBoard {
         val rng = if (seed != null) Random(seed) else Random(System.nanoTime())
         val n = gridSizeForLevel(level, difficulty)
@@ -169,7 +170,7 @@ object ArrowMazeGenerator {
             // Verify exit ray from head along exitDir does not hit occupied cells OR self cells
             if (isRayClear(head, exitDir, n, occupied, inPath)) {
                 path.forEach { occupied[it.row][it.col] = true }
-                val rarity = forcedPending ?: rollRarity(level, rng)
+                val rarity = forcedPending ?: rollRarity(level, rng, activeEvent)
                 forcedPending = null
                 placed.add(
                     MazeArrow(
@@ -198,7 +199,7 @@ object ArrowMazeGenerator {
                         val second = GridCell(r + dRow(dir), c + dCol(dir))
                         occupied[r][c] = true
                         occupied[second.row][second.col] = true
-                        val rarity = forcedPending ?: rollRarity(level, rng)
+                        val rarity = forcedPending ?: rollRarity(level, rng, activeEvent)
                         forcedPending = null
                         placed.add(MazeArrow(nextId++, listOf(cell, second), dir, rarity))
                     }
@@ -258,9 +259,16 @@ object ArrowMazeGenerator {
         return true
     }
 
-    private fun rollRarity(level: Long, rng: Random): ArrowRarity {
+    private fun rollRarity(level: Long, rng: Random, activeEvent: GameEvent = GameEvent.NONE): ArrowRarity {
         val safeLevel = level.coerceIn(1L, 9999L)
         val highTierBoost = (safeLevel / 1000.0).coerceAtMost(2.5) * 0.01
+        when (activeEvent) {
+            GameEvent.CELESTIAL -> if (rng.nextDouble() < 0.34) return ArrowRarity.CELESTIAL
+            GameEvent.GOLDEN_RUSH -> if (rng.nextDouble() < 0.40) return if (rng.nextDouble() < 0.30) ArrowRarity.DIAMOND else ArrowRarity.GOLD
+            GameEvent.RAINBOW_STORM -> if (rng.nextDouble() < 0.36) return ArrowRarity.RAINBOW
+            GameEvent.VOID_ECLIPSE -> if (rng.nextDouble() < 0.36) return if (rng.nextDouble() < 0.35) ArrowRarity.AMETHYST else ArrowRarity.VOID
+            GameEvent.NONE -> Unit
+        }
         val r = rng.nextDouble()
         val celestial = (if (safeLevel >= 12) 0.015 else 0.004) + highTierBoost
         val amethyst = (if (safeLevel >= 8) 0.03 else 0.01) + highTierBoost

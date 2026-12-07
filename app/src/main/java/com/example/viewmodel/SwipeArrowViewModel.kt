@@ -15,6 +15,7 @@ import com.example.model.CurrencyTier
 import com.example.model.CustomBadge
 import com.example.model.DailyRewardCatalog
 import com.example.model.DifficultyTier
+import com.example.model.GameEvent
 import com.example.model.LeaderboardEntry
 import com.example.model.MatchParticipant
 import com.example.model.MatchRoom
@@ -55,6 +56,12 @@ enum class AppScreen {
     OWNER_COMMANDS
 }
 
+data class LevelCompletedPopupState(
+    val completedLevel: Long,
+    val bonusSeconds: Int,
+    val nextLevel: Long
+)
+
 data class LevelsGameState(
     val isPlaying: Boolean = false,
     val isPaused: Boolean = false,
@@ -73,7 +80,8 @@ data class LevelsGameState(
     val levelTimeRemainingSec: Int = 25,
     val levelTimeMaxSec: Int = 25,
     val lastFeedback: String? = null,
-    val forcedRarity: ArrowRarity? = null
+    val forcedRarity: ArrowRarity? = null,
+    val completedLevelPopup: LevelCompletedPopupState? = null
 )
 
 data class SplitPlayerState(
@@ -82,7 +90,8 @@ data class SplitPlayerState(
     val slidingArrow: MazeArrow? = null,
     val blockedArrowId: Int? = null,
     val score: Long = 0L,
-    val combo: Int = 0
+    val combo: Int = 0,
+    val clearedCurrentLevel: Boolean = false
 )
 
 data class LocalDuelState(
@@ -94,7 +103,8 @@ data class LocalDuelState(
     val isFinished: Boolean = false,
     val timeRemainingSec: Int = 60,
     val players: List<SplitPlayerState> = listOf(SplitPlayerState("Player 1"), SplitPlayerState("Player 2")),
-    val winnerText: String? = null
+    val winnerText: String? = null,
+    val completedLevelPopup: LevelCompletedPopupState? = null
 )
 
 class SwipeArrowViewModel(
@@ -187,11 +197,21 @@ class SwipeArrowViewModel(
     private val _selectedScreenCount = MutableStateFlow(2)
     val selectedScreenCount: StateFlow<Int> = _selectedScreenCount.asStateFlow()
 
+    private val _activeEvent = MutableStateFlow(GameEvent.NONE)
+    val activeEvent: StateFlow<GameEvent> = _activeEvent.asStateFlow()
+
+    private val _eventSecondsRemaining = MutableStateFlow(0)
+    val eventSecondsRemaining: StateFlow<Int> = _eventSecondsRemaining.asStateFlow()
+
+    private val _ownerCommandsTab = MutableStateFlow(0)
+    val ownerCommandsTab: StateFlow<Int> = _ownerCommandsTab.asStateFlow()
+
     private var cloudListenersJob: Job? = null
     private var onlineRoomJob: Job? = null
     private var onlineParticipantsJob: Job? = null
     private var levelsTimerJob: Job? = null
     private var duelTimerJob: Job? = null
+    private var eventTickerJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -203,6 +223,73 @@ class SwipeArrowViewModel(
                     _dailyClaimInfo.value = localStore.getGuestDailyInfo()
                     _currentScreen.value = AppScreen.HOME
                 }
+            }
+        }
+        startEventCycleTicker()
+    }
+
+    private fun startEventCycleTicker() {
+        eventTickerJob?.cancel()
+        eventTickerJob = viewModelScope.launch {
+            var idleTicks = 0
+            var nextEventIndex = 0
+            val eventRotation = listOf(
+                GameEvent.CELESTIAL,
+                GameEvent.GOLDEN_RUSH,
+                GameEvent.RAINBOW_STORM,
+                GameEvent.VOID_ECLIPSE
+            )
+            while (true) {
+                delay(1000L)
+                val cur = _activeEvent.value
+                if (cur != GameEvent.NONE) {
+                    val left = _eventSecondsRemaining.value - 1
+                    if (left <= 0) {
+                        _activeEvent.value = GameEvent.NONE
+                        _eventSecondsRemaining.value = 0
+                        idleTicks = 0
+                    } else {
+                        _eventSecondsRemaining.value = left
+                    }
+                } else {
+                    if (_activeProfile.value != null) {
+                        idleTicks++
+                        if (idleTicks >= 75) {
+                            idleTicks = 0
+                            val chosen = eventRotation[nextEventIndex % eventRotation.size]
+                            nextEventIndex++
+                            triggerGameEvent(chosen, durationSec = 75, fromStaff = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openOwnerCommands(initialTab: Int = 0) {
+        if (!canAccessStaffCommands()) return
+        _ownerCommandsTab.value = initialTab.coerceIn(0, 3)
+        _currentScreen.value = AppScreen.OWNER_COMMANDS
+    }
+
+    fun setOwnerCommandsTab(tab: Int) {
+        _ownerCommandsTab.value = tab.coerceIn(0, 3)
+    }
+
+    fun triggerGameEvent(event: GameEvent, durationSec: Int = 90, fromStaff: Boolean = true) {
+        if (fromStaff && !canAccessStaffCommands()) return
+        val safeDuration = if (event == GameEvent.NONE) 0 else durationSec.coerceIn(15, 300)
+        _activeEvent.value = event
+        _eventSecondsRemaining.value = safeDuration
+        _statusBanner.value = if (event == GameEvent.NONE) {
+            "Event cleared."
+        } else {
+            "${event.bannerText} (${safeDuration}s)"
+        }
+        val activeRoom = _activeOnlineRoom.value
+        if (fromStaff && _isGoogleSignedIn.value && activeRoom != null) {
+            viewModelScope.launch {
+                repository.updateMatchRoomEvent(activeRoom.id, event)
             }
         }
     }
@@ -223,11 +310,9 @@ class SwipeArrowViewModel(
                 val entry = res.getOrNull()
                 val isOwnerEmail = user.isEmailVerified && user.email.equals("hhuutthhjjhhtt@gmail.com", ignoreCase = true)
                 if (entry != null) {
-                    _activeProfile.value = if (isOwnerEmail && entry.playerRole != PlayerRole.OWNER) {
-                        entry.copy(role = PlayerRole.OWNER.name)
-                    } else {
-                        entry
-                    }
+                    val effectiveRole = if (isOwnerEmail) PlayerRole.OWNER else entry.playerRole
+                    val ensuredBadges = PlayerRole.withRoleBadge(effectiveRole, entry.badges)
+                    _activeProfile.value = entry.copy(role = effectiveRole.name, badges = ensuredBadges)
                     _currentScreen.value = AppScreen.HOME
                 } else {
                     _currentScreen.value = AppScreen.GOOGLE_HANDLE_PICKER
@@ -250,7 +335,17 @@ class SwipeArrowViewModel(
                         _cloudLeaderboard.value = list
                         val currentId = _activeProfile.value?.id
                         if (!currentId.isNullOrBlank()) {
-                            list.firstOrNull { it.id == currentId }?.let { _activeProfile.value = it }
+                            list.firstOrNull { it.id == currentId }?.let { matched ->
+                                val expectedRoleBadge = matched.playerRole.roleBadgeName
+                                if (expectedRoleBadge != null && !matched.badges.contains(expectedRoleBadge)) {
+                                    val ensured = matched.copy(
+                                        badges = PlayerRole.withRoleBadge(matched.playerRole, matched.badges)
+                                    )
+                                    persistProfileUpdate(ensured)
+                                } else {
+                                    _activeProfile.value = matched
+                                }
+                            }
                         }
                     }
             }
@@ -444,11 +539,30 @@ class SwipeArrowViewModel(
         startLevelsTimer()
     }
 
-    private fun loadMazeForLevel(lvl: Long, resetScore: Boolean, preserveTimer: Boolean = false) {
+    private fun loadMazeForLevel(
+        lvl: Long,
+        resetScore: Boolean,
+        preserveTimer: Boolean = false,
+        overrideTimerSec: Int? = null
+    ) {
         val forced = _levelsState.value.forcedRarity
         val diff = ArrowMazeGenerator.difficultyForLevel(lvl)
-        val board = ArrowMazeGenerator.generateSolvableMaze(lvl, diff, forced)
+        val board = ArrowMazeGenerator.generateSolvableMaze(
+            level = lvl,
+            difficulty = diff,
+            forcedRarity = forced,
+            activeEvent = _activeEvent.value
+        )
         val timeBudget = ArrowMazeGenerator.computeTimeBudgetSeconds(lvl, diff, board.arrows.size)
+        val resolvedTimer = when {
+            preserveTimer -> _levelsState.value.levelTimeRemainingSec
+            overrideTimerSec != null -> overrideTimerSec
+            else -> timeBudget
+        }
+        val resolvedMax = when {
+            preserveTimer -> _levelsState.value.levelTimeMaxSec
+            else -> maxOf(timeBudget, resolvedTimer)
+        }
         _levelsState.update { prev ->
             LevelsGameState(
                 isPlaying = true,
@@ -465,10 +579,11 @@ class SwipeArrowViewModel(
                 lives = if (resetScore || !preserveTimer) 3 else prev.lives,
                 earnedMoney = if (resetScore) 0L else prev.earnedMoney,
                 speedLabel = String.format("%.1fx", 1.0 + (lvl - 1) * 0.15),
-                levelTimeRemainingSec = if (preserveTimer) prev.levelTimeRemainingSec else timeBudget,
-                levelTimeMaxSec = if (preserveTimer) prev.levelTimeMaxSec else timeBudget,
+                levelTimeRemainingSec = resolvedTimer,
+                levelTimeMaxSec = resolvedMax,
                 lastFeedback = if (preserveTimer) "BOARD RESET (TIMER KEPT)" else null,
-                forcedRarity = null
+                forcedRarity = null,
+                completedLevelPopup = null
             )
         }
         // Check if board generated any rare arrows (e.g. Gold arrow spotted -> Auto give Gold badge!)
@@ -486,7 +601,7 @@ class SwipeArrowViewModel(
                 delay(1000L)
                 val st = _levelsState.value
                 if (!st.isPlaying || st.isGameOver) break
-                if (st.isPaused) continue
+                if (st.isPaused || st.completedLevelPopup != null) continue
                 val nextSec = st.levelTimeRemainingSec - 1
                 if (nextSec <= 0) {
                     val nextLives = st.lives - 1
@@ -511,7 +626,7 @@ class SwipeArrowViewModel(
 
     fun onMazeArrowTap(arrow: MazeArrow) {
         val st = _levelsState.value
-        if (!st.isPlaying || st.isPaused || st.isGameOver) return
+        if (!st.isPlaying || st.isPaused || st.isGameOver || st.completedLevelPopup != null) return
 
         val blocked = ArrowMazeGenerator.isArrowBlocked(arrow, st.board.arrows)
         if (!blocked) {
@@ -553,7 +668,8 @@ class SwipeArrowViewModel(
             feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
         }
 
-        val nextLvl = if (clearedBoard) st.currentLevel + 1L else st.currentLevel
+        val nextLvl = if (clearedBoard) (st.currentLevel + 1L).coerceAtMost(9999L) else st.currentLevel
+        val bonusSec = if (clearedBoard) st.difficulty.levelClearBonusSec else 0
         applyArrowRewardsToProfile(
             rarity = arrow.rarity,
             moneyGain = moneyGain,
@@ -565,6 +681,7 @@ class SwipeArrowViewModel(
 
         viewModelScope.launch {
             _levelsState.update {
+                val boostedRemaining = if (clearedBoard) it.levelTimeRemainingSec + bonusSec else it.levelTimeRemainingSec
                 it.copy(
                     slidingArrow = arrow,
                     board = it.board.copy(
@@ -575,7 +692,14 @@ class SwipeArrowViewModel(
                     combo = nextCombo,
                     bestRunCombo = max(it.bestRunCombo, nextCombo),
                     earnedMoney = it.earnedMoney + moneyGain,
-                    lastFeedback = if (arrow.rarity != ArrowRarity.STANDARD) {
+                    levelTimeRemainingSec = boostedRemaining,
+                    levelTimeMaxSec = maxOf(it.levelTimeMaxSec, boostedRemaining),
+                    completedLevelPopup = if (clearedBoard) {
+                        LevelCompletedPopupState(st.currentLevel, bonusSec, nextLvl)
+                    } else null,
+                    lastFeedback = if (clearedBoard) {
+                        "LEVEL ${st.currentLevel} COMPLETED! +${bonusSec}s"
+                    } else if (arrow.rarity != ArrowRarity.STANDARD) {
                         "${arrow.rarity.displayName}! +$moneyGain (${arrow.rarity.scoreMultiplier}x)"
                     } else "+$ptsGain"
                 )
@@ -583,8 +707,18 @@ class SwipeArrowViewModel(
             delay(330L)
             _levelsState.update { it.copy(slidingArrow = null) }
             if (clearedBoard) {
-                _statusBanner.value = "Level ${st.currentLevel} Cleared!"
-                loadMazeForLevel(nextLvl, resetScore = false, preserveTimer = false)
+                delay(1500L)
+                // Automatically ignite Celestial Event on milestones when no event is active
+                if (_activeEvent.value == GameEvent.NONE && st.currentLevel % 2L == 0L) {
+                    triggerGameEvent(GameEvent.CELESTIAL, durationSec = 75, fromStaff = false)
+                }
+                val boostedTimer = _levelsState.value.levelTimeRemainingSec
+                loadMazeForLevel(
+                    lvl = nextLvl,
+                    resetScore = false,
+                    preserveTimer = false,
+                    overrideTimerSec = boostedTimer
+                )
             }
         }
     }
@@ -711,7 +845,7 @@ class SwipeArrowViewModel(
         val diff = _selectedDifficulty.value
         val lvl = _selectedMatchLevel.value.coerceIn(1L, 9999L)
         val seed = System.nanoTime()
-        val sharedBoard = ArrowMazeGenerator.generateSolvableMaze(lvl, diff, seed = seed)
+        val sharedBoard = ArrowMazeGenerator.generateSolvableMaze(lvl, diff, seed = seed, activeEvent = _activeEvent.value)
         val matchDuration = ArrowMazeGenerator.computeMatchDurationSeconds(lvl, diff)
         val playersList = buildList {
             add(SplitPlayerState(p1Name, board = sharedBoard))
@@ -728,7 +862,8 @@ class SwipeArrowViewModel(
             isPaused = false,
             isFinished = false,
             timeRemainingSec = matchDuration,
-            players = playersList
+            players = playersList,
+            completedLevelPopup = null
         )
         _currentScreen.value = AppScreen.PLAY_MATCH_LOCAL_DUEL
         startDuelLoop()
@@ -741,7 +876,7 @@ class SwipeArrowViewModel(
                 delay(1000L)
                 val st = _duelState.value
                 if (!st.isRunning || st.isFinished) break
-                if (st.isPaused) continue
+                if (st.isPaused || st.completedLevelPopup != null) continue
                 val nextSec = st.timeRemainingSec - 1
                 if (nextSec <= 0) {
                     finishLocalDuel()
@@ -755,42 +890,73 @@ class SwipeArrowViewModel(
 
     fun onDuelArrowTap(playerIndex: Int, arrow: MazeArrow) {
         val st = _duelState.value
-        if (!st.isRunning || st.isPaused || st.isFinished) return
+        if (!st.isRunning || st.isPaused || st.isFinished || st.completedLevelPopup != null) return
         val target = st.players.getOrNull(playerIndex) ?: return
+        if (target.clearedCurrentLevel) return
         val blocked = ArrowMazeGenerator.isArrowBlocked(arrow, target.board.arrows)
 
         if (!blocked) {
-            feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
             val newCombo = target.combo + 1
             val pts = 100L * arrow.rarity.scoreMultiplier * (1 + newCombo / 4)
             val remaining = target.board.arrows.filterNot { it.id == arrow.id }
-            val nextBoard = if (remaining.isEmpty()) {
-                ArrowMazeGenerator.generateSolvableMaze((st.startLevel + 1L).coerceAtMost(9999L), st.difficulty)
-            } else {
-                target.board.copy(arrows = remaining)
-            }
+            val clearedThisBoard = remaining.isEmpty()
+
             if (playerIndex == 0) {
                 val moneyGain = if (st.difficulty.isExtremeReward) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
                 applyArrowRewardsToProfile(arrow.rarity, moneyGain, _activeProfile.value?.level ?: 1L, pts, newCombo)
                 checkAutoBadgesOnArrowSeen(arrow.rarity, st.startLevel)
             }
             val updatedPlayer = target.copy(
-                board = nextBoard,
+                board = target.board.copy(arrows = remaining),
                 slidingArrow = arrow,
                 score = target.score + pts,
-                combo = newCombo
+                combo = newCombo,
+                clearedCurrentLevel = clearedThisBoard
             )
+            var allScreensCleared = false
             _duelState.update { cur ->
                 val list = cur.players.toMutableList()
                 if (playerIndex in list.indices) list[playerIndex] = updatedPlayer
+                allScreensCleared = list.isNotEmpty() && list.all { it.clearedCurrentLevel }
                 cur.copy(players = list)
             }
-            viewModelScope.launch {
-                delay(330L)
+            if (allScreensCleared) {
+                feedback.playLevelUp(settings.value.soundEnabled, settings.value.hapticsEnabled)
+                val nextLvl = (st.startLevel + 1L).coerceAtMost(9999L)
+                val bonusSec = st.difficulty.levelClearBonusSec
                 _duelState.update { cur ->
-                    val list = cur.players.toMutableList()
-                    if (playerIndex in list.indices) list[playerIndex] = list[playerIndex].copy(slidingArrow = null)
-                    cur.copy(players = list)
+                    cur.copy(
+                        timeRemainingSec = cur.timeRemainingSec + bonusSec,
+                        completedLevelPopup = LevelCompletedPopupState(st.startLevel, bonusSec, nextLvl)
+                    )
+                }
+                viewModelScope.launch {
+                    delay(1700L)
+                    val nextBoard = ArrowMazeGenerator.generateSolvableMaze(
+                        level = nextLvl,
+                        difficulty = st.difficulty,
+                        seed = System.nanoTime(),
+                        activeEvent = _activeEvent.value
+                    )
+                    _duelState.update { cur ->
+                        cur.copy(
+                            startLevel = nextLvl,
+                            completedLevelPopup = null,
+                            players = cur.players.map {
+                                it.copy(board = nextBoard, slidingArrow = null, blockedArrowId = null, clearedCurrentLevel = false)
+                            }
+                        )
+                    }
+                }
+            } else {
+                feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
+                viewModelScope.launch {
+                    delay(330L)
+                    _duelState.update { cur ->
+                        val list = cur.players.toMutableList()
+                        if (playerIndex in list.indices) list[playerIndex] = list[playerIndex].copy(slidingArrow = null)
+                        cur.copy(players = list)
+                    }
                 }
             }
         } else {
@@ -831,11 +997,12 @@ class SwipeArrowViewModel(
 
     fun toggleDuelPause() { _duelState.update { it.copy(isPaused = !it.isPaused) } }
 
-    // --- ONLINE MATCH ROOMS (2 TO 6 REAL PLAYERS) ---
+    // --- ONLINE MATCH ROOMS (2 TO 6 REAL PLAYERS - GOOGLE SIGN-UP REQUIRED) ---
     fun createOnlineMatchRoom() {
-        val prof = _activeProfile.value ?: return
-        if (!_isGoogleSignedIn.value) {
-            _statusBanner.value = "Sign in with Google for Online 2–6 Screen Rooms — or play Offline Split Practice!"
+        val prof = _activeProfile.value
+        if (prof == null || !_isGoogleSignedIn.value) {
+            _statusBanner.value = "Sign up with Google first to create an Online Multi-Player room!"
+            _currentScreen.value = AppScreen.AUTH
             return
         }
         viewModelScope.launch {
@@ -844,7 +1011,8 @@ class SwipeArrowViewModel(
                 difficulty = _selectedDifficulty.value,
                 startLevel = _selectedMatchLevel.value.coerceIn(1L, 9999L),
                 seed = Random.nextLong(1000L, 999999L),
-                maxPlayers = _selectedScreenCount.value.coerceIn(2, 6)
+                maxPlayers = _selectedScreenCount.value.coerceIn(2, 6),
+                activeEvent = _activeEvent.value
             )
             res.onSuccess { roomId ->
                 observeOnlineRoom(roomId)
@@ -854,8 +1022,12 @@ class SwipeArrowViewModel(
     }
 
     fun joinOnlineMatchRoom(room: MatchRoom) {
-        val prof = _activeProfile.value ?: return
-        if (!_isGoogleSignedIn.value) return
+        val prof = _activeProfile.value
+        if (prof == null || !_isGoogleSignedIn.value) {
+            _statusBanner.value = "Sign up with Google required to join Online Multi-Player!"
+            _currentScreen.value = AppScreen.AUTH
+            return
+        }
         if (room.hostUid == prof.userId || room.memberUids.contains(prof.userId)) {
             observeOnlineRoom(room.id)
             _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
@@ -929,7 +1101,7 @@ class SwipeArrowViewModel(
         arrow: MazeArrow,
         deltaScore: Long,
         removedArrowIds: List<Long>,
-        finish: Boolean = false
+        clearedThisLevel: Boolean = false
     ) {
         val room = _activeOnlineRoom.value ?: return
         val prof = _activeProfile.value ?: return
@@ -937,20 +1109,17 @@ class SwipeArrowViewModel(
         val me = participants.firstOrNull { it.userId == prof.userId }
         val currentScore = me?.score ?: if (room.hostUid == prof.userId) room.hostScore else room.guestScore
         val newScore = currentScore + deltaScore
-        val topOppScore = participants
-            .filter { it.userId != prof.userId }
-            .maxOfOrNull { it.score }
-            ?: if (room.hostUid == prof.userId) room.guestScore else room.hostScore
 
         val diff = DifficultyTier.fromRaw(room.difficulty)
         val moneyGain = if (diff.isExtremeReward) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
 
-        if (finish) {
+        if (clearedThisLevel) {
             feedback.playLevelUp(settings.value.soundEnabled, settings.value.hapticsEnabled)
         } else {
             feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
         }
 
+        val activeLvl = room.currentLevel.coerceAtLeast(room.startLevel)
         applyArrowRewardsToProfile(
             rarity = arrow.rarity,
             moneyGain = moneyGain,
@@ -958,13 +1127,7 @@ class SwipeArrowViewModel(
             runScore = newScore,
             runBestCombo = 1
         )
-        checkAutoBadgesOnArrowSeen(arrow.rarity, room.startLevel)
-
-        if (finish && newScore > topOppScore) {
-            _activeProfile.value?.let { latest ->
-                persistProfileUpdate(latest.copy(matchWins = latest.matchWins + 1L))
-            }
-        }
+        checkAutoBadgesOnArrowSeen(arrow.rarity, activeLvl)
 
         viewModelScope.launch {
             repository.updateMatchMove(
@@ -972,8 +1135,25 @@ class SwipeArrowViewModel(
                 newScore = newScore,
                 removedArrowIds = removedArrowIds,
                 lastArrowId = arrow.id.toLong(),
-                finishMatch = finish
+                levelClearedThisMove = clearedThisLevel
             )
+        }
+    }
+
+    fun onOnlineMatchTimerExpired() {
+        val room = _activeOnlineRoom.value ?: return
+        if (room.status != "PLAYING") return
+        val participants = _activeOnlineParticipants.value
+        val prof = _activeProfile.value
+        val topScore = participants.maxOfOrNull { it.score } ?: 0L
+        if (prof != null) {
+            val myScore = participants.firstOrNull { it.userId == prof.userId }?.score ?: 0L
+            if (myScore == topScore && topScore > 0L) {
+                persistProfileUpdate(prof.copy(matchWins = prof.matchWins + 1L))
+            }
+        }
+        viewModelScope.launch {
+            repository.finishOnlineMatchByTimeout(room, participants)
         }
     }
 
@@ -1111,15 +1291,17 @@ class SwipeArrowViewModel(
 
     fun executeGrantRole(target: LeaderboardEntry, newRole: PlayerRole) {
         if (!canAccessStaffCommands()) return
-        val updated = target.copy(role = newRole.name)
+        val updatedBadges = PlayerRole.withRoleBadge(newRole, target.badges)
+        val updated = target.copy(role = newRole.name, badges = updatedBadges)
         if (target.id == _activeProfile.value?.id) _activeProfile.value = updated
         viewModelScope.launch {
             if (target.accountType == "guest") localStore.upsertGuestProfile(updated)
             if (_isGoogleSignedIn.value && target.accountType == "google") {
-                repository.adminGrantRole(target.userId, target.usernameLower, newRole)
+                repository.adminGrantRole(target.userId, target.usernameLower, newRole, updatedBadges)
             }
         }
-        _statusBanner.value = "Granted ${newRole.displayName} to ${target.username}"
+        val badgeNote = newRole.roleBadgeName?.let { " + Badge '$it'" } ?: ""
+        _statusBanner.value = "Granted ${newRole.displayName} to ${target.username}$badgeNote"
     }
 
     fun executeCreateBadge(name: String, description: String, iconKey: String, imageData: String?, autoTrigger: String) {
@@ -1196,6 +1378,7 @@ class SwipeArrowViewModel(
     override fun onCleared() {
         super.onCleared()
         stopAllGameLoops()
+        eventTickerJob?.cancel()
         stopCloudListeners()
         feedback.release()
     }

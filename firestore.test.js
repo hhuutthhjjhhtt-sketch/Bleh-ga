@@ -442,4 +442,26 @@ test("Multi-screen 2-to-6 match rooms and levels 1-9999 enforce participant isol
       updatedAt: pastDate(100),
     })
   );
+
+  // When all screens complete Level 1, atomic level-advance resets participants and adds +20s bonus
+  const advanceBatch = bobDb.batch();
+  advanceBatch.update(bobRoomRef, {
+    currentLevel: 2,
+    bonusSecondsTotal: 20,
+    seed: 100001,
+    updatedAt: pastDate(50),
+  });
+  advanceBatch.update(bobRoomRef.collection("participants").doc(ALICE_UID), {
+    removedIds: [],
+    lastArrowId: null,
+    clearedBoard: false,
+    updatedAt: pastDate(50),
+  });
+  advanceBatch.update(bobRoomRef.collection("participants").doc(BOB_UID), {
+    removedIds: [],
+    lastArrowId: null,
+    clearedBoard: false,
+    updatedAt: pastDate(50),
+  });
+  await assertSucceeds(advanceBatch.commit());
 });
