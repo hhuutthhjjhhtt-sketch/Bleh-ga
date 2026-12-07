@@ -289,9 +289,13 @@ class SwipeArrowViewModel(
             "${event.bannerText} (${safeDuration}s)"
         }
         val activeRoom = _activeOnlineRoom.value
-        if (fromStaff && _isGoogleSignedIn.value && activeRoom != null) {
-            viewModelScope.launch {
-                repository.updateMatchRoomEvent(activeRoom.id, event)
+        if (fromStaff && activeRoom != null) {
+            if (activeRoom.id.startsWith("owner_local_")) {
+                _activeOnlineRoom.value = activeRoom.copy(activeEvent = event.name)
+            } else if (_isGoogleSignedIn.value) {
+                viewModelScope.launch {
+                    repository.updateMatchRoomEvent(activeRoom.id, event)
+                }
             }
         }
     }
@@ -1031,21 +1035,79 @@ class SwipeArrowViewModel(
 
     fun toggleDuelPause() { _duelState.update { it.copy(isPaused = !it.isPaused) } }
 
-    // --- ONLINE MATCH ROOMS (2 TO 6 REAL PLAYERS - GOOGLE SIGN-UP REQUIRED) ---
+    // --- ONLINE MATCH ROOMS (2 TO 6 REAL PLAYERS - GOOGLE/GMAIL OR OWNER/bbuuiilol12) ---
+    fun isOwnerPrivileged(): Boolean {
+        val prof = _activeProfile.value ?: return false
+        val currentUser = Firebase.auth.currentUser
+        val isOwnerEmail = currentUser != null &&
+            currentUser.isEmailVerified &&
+            currentUser.email.equals("hhuutthhjjhhtt@gmail.com", ignoreCase = true)
+        return prof.usernameLower == "bbuuiilol12" || prof.playerRole == PlayerRole.OWNER || isOwnerEmail
+    }
+
+    fun canAccessMultiplayer(): Boolean = _isGoogleSignedIn.value || isOwnerPrivileged()
+
     fun createOnlineMatchRoom() {
         val prof = _activeProfile.value
-        if (prof == null || !_isGoogleSignedIn.value) {
-            _statusBanner.value = "Sign up with Google first to create an Online Multi-Player room!"
+        if (prof == null || !canAccessMultiplayer()) {
+            _statusBanner.value = "Sign up with Google or Gmail first to create an Online Multi-Player room!"
             _currentScreen.value = AppScreen.AUTH
             return
         }
+        val diff = _selectedDifficulty.value
+        val startLvl = _selectedMatchLevel.value.coerceIn(1L, 9999L)
+        val maxPlayers = _selectedScreenCount.value.coerceIn(2, 6)
+        val seed = Random.nextLong(1000L, 999999L)
+
+        if (!_isGoogleSignedIn.value && isOwnerPrivileged()) {
+            onlineRoomJob?.cancel()
+            onlineParticipantsJob?.cancel()
+            val ownerRoomId = "owner_local_${System.currentTimeMillis()}"
+            val baseDuration = ArrowMazeGenerator.computeMatchDurationSeconds(startLvl, diff).toLong()
+            val ownerRoom = MatchRoom(
+                id = ownerRoomId,
+                hostUid = prof.userId,
+                hostName = prof.username,
+                hostLevel = prof.level.coerceIn(1L, 999_999L),
+                hostRole = PlayerRole.OWNER.name,
+                hostBadges = PlayerRole.withRoleBadge(PlayerRole.OWNER, prof.badges),
+                memberUids = listOf(prof.userId),
+                maxPlayers = maxPlayers.toLong(),
+                difficulty = diff.name,
+                startLevel = startLvl,
+                currentLevel = startLvl,
+                durationSec = baseDuration,
+                bonusSecondsTotal = 0L,
+                startedAtMillis = 0L,
+                activeEvent = _activeEvent.value.name,
+                status = "WAITING",
+                seed = seed
+            )
+            val ownerParticipant = MatchParticipant(
+                id = prof.userId,
+                userId = prof.userId,
+                username = prof.username,
+                level = prof.level.coerceIn(1L, 999_999L),
+                role = PlayerRole.OWNER.name,
+                badges = PlayerRole.withRoleBadge(PlayerRole.OWNER, prof.badges),
+                score = 0L,
+                removedIds = emptyList(),
+                clearedBoard = false
+            )
+            _activeOnlineRoom.value = ownerRoom
+            _activeOnlineParticipants.value = listOf(ownerParticipant)
+            _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
+            _statusBanner.value = "Owner Multi-Player Room Ready for ${prof.username}!"
+            return
+        }
+
         viewModelScope.launch {
             val res = repository.createMatchRoom(
                 hostProfile = prof,
-                difficulty = _selectedDifficulty.value,
-                startLevel = _selectedMatchLevel.value.coerceIn(1L, 9999L),
-                seed = Random.nextLong(1000L, 999999L),
-                maxPlayers = _selectedScreenCount.value.coerceIn(2, 6),
+                difficulty = diff,
+                startLevel = startLvl,
+                seed = seed,
+                maxPlayers = maxPlayers,
                 activeEvent = _activeEvent.value
             )
             res.onSuccess { roomId ->
@@ -1057,9 +1119,13 @@ class SwipeArrowViewModel(
 
     fun joinOnlineMatchRoom(room: MatchRoom) {
         val prof = _activeProfile.value
-        if (prof == null || !_isGoogleSignedIn.value) {
-            _statusBanner.value = "Sign up with Google required to join Online Multi-Player!"
+        if (prof == null || !canAccessMultiplayer()) {
+            _statusBanner.value = "Sign up with Google or Gmail required to join Online Multi-Player!"
             _currentScreen.value = AppScreen.AUTH
+            return
+        }
+        if (!_isGoogleSignedIn.value) {
+            _statusBanner.value = "Sign in with Google or Gmail to join cross-device cloud rooms!"
             return
         }
         if (room.hostUid == prof.userId || room.memberUids.contains(prof.userId)) {
@@ -1081,6 +1147,13 @@ class SwipeArrowViewModel(
 
     fun startOnlineMatchEarly() {
         val room = _activeOnlineRoom.value ?: return
+        if (room.id.startsWith("owner_local_")) {
+            _activeOnlineRoom.value = room.copy(
+                status = "PLAYING",
+                startedAtMillis = System.currentTimeMillis()
+            )
+            return
+        }
         viewModelScope.launch {
             val res = repository.startOnlineMatchNow(room)
             res.onFailure { err ->
@@ -1099,7 +1172,7 @@ class SwipeArrowViewModel(
         _activeOnlineRoom.value = null
         _activeOnlineParticipants.value = emptyList()
         _currentScreen.value = AppScreen.PLAY_MATCH_SETUP
-        if (room != null && room.status == "WAITING" && room.hostUid == uid) {
+        if (room != null && !room.id.startsWith("owner_local_") && room.status == "WAITING" && room.hostUid == uid) {
             viewModelScope.launch { repository.deleteMatchRoom(room.id) }
         }
     }
@@ -1163,6 +1236,41 @@ class SwipeArrowViewModel(
         )
         checkAutoBadgesOnArrowSeen(arrow.rarity, activeLvl)
 
+        if (room.id.startsWith("owner_local_")) {
+            if (clearedThisLevel) {
+                val nextLevel = (activeLvl + 1L).coerceAtMost(9999L)
+                val bonusSec = diff.levelClearBonusSec.toLong()
+                val nextSeed = room.seed + 7919L
+                _activeOnlineParticipants.value = participants.map { p ->
+                    if (p.userId == prof.userId) {
+                        p.copy(score = newScore, removedIds = emptyList(), lastArrowId = null, clearedBoard = false)
+                    } else {
+                        p.copy(removedIds = emptyList(), lastArrowId = null, clearedBoard = false)
+                    }
+                }
+                _activeOnlineRoom.value = room.copy(
+                    currentLevel = nextLevel,
+                    bonusSecondsTotal = room.bonusSecondsTotal + bonusSec,
+                    seed = nextSeed,
+                    hostScore = newScore,
+                    hostRemovedIds = emptyList(),
+                    hostLastArrowId = null
+                )
+            } else {
+                _activeOnlineParticipants.value = participants.map { p ->
+                    if (p.userId == prof.userId) {
+                        p.copy(score = newScore, removedIds = removedArrowIds, lastArrowId = arrow.id.toLong(), clearedBoard = false)
+                    } else p
+                }
+                _activeOnlineRoom.value = room.copy(
+                    hostScore = newScore,
+                    hostRemovedIds = removedArrowIds,
+                    hostLastArrowId = arrow.id.toLong()
+                )
+            }
+            return
+        }
+
         viewModelScope.launch {
             repository.updateMatchMove(
                 room = room,
@@ -1185,6 +1293,13 @@ class SwipeArrowViewModel(
             if (myScore == topScore && topScore > 0L) {
                 persistProfileUpdate(prof.copy(matchWins = prof.matchWins + 1L))
             }
+        }
+        if (room.id.startsWith("owner_local_")) {
+            _activeOnlineRoom.value = room.copy(
+                status = "FINISHED",
+                winnerUid = prof?.userId ?: room.hostUid
+            )
+            return
         }
         viewModelScope.launch {
             repository.finishOnlineMatchByTimeout(room, participants)

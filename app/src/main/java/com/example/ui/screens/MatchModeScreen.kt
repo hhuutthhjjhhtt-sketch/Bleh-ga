@@ -109,6 +109,8 @@ fun MatchSetupScreen(
     allPlayers: List<LeaderboardEntry>,
     customBadges: List<CustomBadge>,
     isGoogleSignedIn: Boolean,
+    canAccessMultiplayer: Boolean,
+    isOwnerPrivileged: Boolean,
     onSelectDifficulty: (DifficultyTier) -> Unit,
     onSelectLevel: (Long) -> Unit,
     onSelectScreenCount: (Int) -> Unit,
@@ -283,17 +285,17 @@ fun MatchSetupScreen(
                         )
                     }
                     Text(
-                        text = if (isGoogleSignedIn) {
-                            "Wait for real players to click Join (2–6 screens), or join an open room below. Other players' screens are locked and show their live moves!"
-                        } else {
-                            "Online Multi-Player (2–6 screens) requires a verified Google Sign-Up! Sign up with Google to host or join live rooms."
+                        text = when {
+                            isGoogleSignedIn -> "Wait for real players to click Join (2–6 screens), or join an open room below. Other players' screens are locked and show their live moves!"
+                            isOwnerPrivileged -> "Owner Multi-Player Access Unlocked! Start a multi-screen room right away, or sign in with Google/Gmail to play with remote players."
+                            else -> "Online Multi-Player (2–6 screens) requires a Google or Gmail account! Sign in to host or join live rooms."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isGoogleSignedIn) MaterialTheme.colorScheme.onSurfaceVariant else DemonCrimson,
-                        fontWeight = if (isGoogleSignedIn) FontWeight.Normal else FontWeight.Bold
+                        color = if (canAccessMultiplayer) MaterialTheme.colorScheme.onSurfaceVariant else DemonCrimson,
+                        fontWeight = if (canAccessMultiplayer) FontWeight.Normal else FontWeight.Bold
                     )
                     Button(
-                        onClick = { if (isGoogleSignedIn) onCreateOnlineRoom() else onRequireSignUp() },
+                        onClick = { if (canAccessMultiplayer) onCreateOnlineRoom() else onRequireSignUp() },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -302,10 +304,10 @@ fun MatchSetupScreen(
                         Icon(Icons.Rounded.SportsEsports, contentDescription = null)
                         Spacer(Modifier.size(8.dp))
                         Text(
-                            text = if (isGoogleSignedIn) {
+                            text = if (canAccessMultiplayer) {
                                 "${strings.createMatch} ($selectedScreenCount Screens • ${selectedDifficulty.displayName} Lv.$selectedLevel)"
                             } else {
-                                "Sign Up with Google to Play Online"
+                                "Sign In (Google / Gmail) to Play Online"
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -690,6 +692,7 @@ fun OnlineMatchArenaScreen(
     customBadges: List<CustomBadge>,
     activeEvent: GameEvent,
     eventSecondsRemaining: Int,
+    isOwnerPrivileged: Boolean = false,
     onSubmitMove: (MazeArrow, Long, List<Long>, Boolean) -> Unit,
     onBlockedTap: () -> Unit,
     onStartEarly: () -> Unit,
@@ -1068,19 +1071,26 @@ fun OnlineMatchArenaScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "Waiting for players (${effectiveParticipants.size}/$maxScreens joined)",
+                                            text = if (isOwnerPrivileged && room.id.startsWith("owner_local_")) {
+                                                "Owner Multi-Player Room Ready (${profile.username})"
+                                            } else {
+                                                "Waiting for players (${effectiveParticipants.size}/$maxScreens joined)"
+                                            },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             textAlign = TextAlign.Center
                                         )
-                                        if (room.hostUid == profile.userId && effectiveParticipants.size >= 2) {
+                                        if (room.hostUid == profile.userId && (effectiveParticipants.size >= 2 || (isOwnerPrivileged && room.id.startsWith("owner_local_")))) {
                                             Button(
                                                 onClick = onStartEarly,
                                                 modifier = Modifier.testTag("start_online_match_now_button")
                                             ) {
                                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                                                 Spacer(Modifier.size(6.dp))
-                                                Text("Start Match Now (${effectiveParticipants.size}/$maxScreens)")
+                                                Text(
+                                                    if (room.id.startsWith("owner_local_")) "Start Owner Match Now"
+                                                    else "Start Match Now (${effectiveParticipants.size}/$maxScreens)"
+                                                )
                                             }
                                         }
                                         OutlinedButton(onClick = onBack) {
