@@ -821,6 +821,12 @@ class SwipeArrowViewModel(
     fun joinOnlineMatchRoom(room: MatchRoom) {
         val prof = _activeProfile.value ?: return
         if (!_isGoogleSignedIn.value) return
+        if (room.hostUid == prof.userId) {
+            observeOnlineRoom(room.id)
+            _currentScreen.value = AppScreen.PLAY_MATCH_ONLINE_ARENA
+            _statusBanner.value = "Waiting for another real player to click Join!"
+            return
+        }
         viewModelScope.launch {
             val res = repository.joinMatchRoom(room, prof)
             res.onSuccess {
@@ -855,11 +861,55 @@ class SwipeArrowViewModel(
         }
     }
 
-    fun submitOnlineMatchSwipeScore(deltaScore: Long, finish: Boolean = false) {
+    fun playOnlineBlockedFeedback() {
+        feedback.playMiss(settings.value.soundEnabled, settings.value.hapticsEnabled)
+    }
+
+    fun submitOnlineMatchMove(
+        arrow: MazeArrow,
+        deltaScore: Long,
+        removedArrowIds: List<Long>,
+        finish: Boolean = false
+    ) {
         val room = _activeOnlineRoom.value ?: return
-        val uid = _activeProfile.value?.userId ?: return
-        val currentScore = if (room.hostUid == uid) room.hostScore else room.guestScore
-        viewModelScope.launch { repository.updateMatchScore(room, currentScore + deltaScore, finish) }
+        val prof = _activeProfile.value ?: return
+        val isHost = room.hostUid == prof.userId
+        val currentScore = if (isHost) room.hostScore else room.guestScore
+        val newScore = currentScore + deltaScore
+        val oppScore = if (isHost) room.guestScore else room.hostScore
+        val diff = DifficultyTier.fromRaw(room.difficulty)
+        val moneyGain = if (diff.isExtremeReward) arrow.rarity.extremeMoney else arrow.rarity.baseMoney
+
+        if (finish) {
+            feedback.playLevelUp(settings.value.soundEnabled, settings.value.hapticsEnabled)
+        } else {
+            feedback.playSwipeSuccess(arrow.rarity, settings.value.soundEnabled, settings.value.hapticsEnabled)
+        }
+
+        applyArrowRewardsToProfile(
+            rarity = arrow.rarity,
+            moneyGain = moneyGain,
+            newLevel = prof.level,
+            runScore = newScore,
+            runBestCombo = 1
+        )
+        checkAutoBadgesOnArrowSeen(arrow.rarity, room.startLevel)
+
+        if (finish && newScore > oppScore) {
+            _activeProfile.value?.let { latest ->
+                persistProfileUpdate(latest.copy(matchWins = latest.matchWins + 1L))
+            }
+        }
+
+        viewModelScope.launch {
+            repository.updateMatchMove(
+                room = room,
+                newScore = newScore,
+                removedArrowIds = removedArrowIds,
+                lastArrowId = arrow.id.toLong(),
+                finishMatch = finish
+            )
+        }
     }
 
     // --- SHOP, EXCHANGE, DAILY REWARDS, ACHIEVEMENTS ---

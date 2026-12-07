@@ -505,6 +505,8 @@ class GameRepository(
                     "status" to "WAITING",
                     "hostScore" to 0L,
                     "guestScore" to 0L,
+                    "hostRemovedIds" to emptyList<Long>(),
+                    "guestRemovedIds" to emptyList<Long>(),
                     "seed" to seed,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -523,6 +525,9 @@ class GameRepository(
         val uid = requireUserId()
         val path = "match_rooms/${room.id}"
         return try {
+            if (room.hostUid == uid) {
+                return Result.failure(IllegalStateException("Wait for another real player to join your match!"))
+            }
             db.collection("match_rooms").document(room.id).update(
                 mapOf(
                     "guestUid" to uid,
@@ -558,28 +563,37 @@ class GameRepository(
         }
     }
 
-    suspend fun updateMatchScore(
+    suspend fun updateMatchMove(
         room: MatchRoom,
         newScore: Long,
+        removedArrowIds: List<Long>,
+        lastArrowId: Long,
         finishMatch: Boolean = false
     ): Result<Unit> {
         val uid = requireUserId()
         val path = "match_rooms/${room.id}"
         return try {
             val isHost = room.hostUid == uid
-            val hostScore = if (isHost) newScore else room.hostScore
-            val guestScore = if (!isHost) newScore else room.guestScore
             val payload = mutableMapOf<String, Any>(
-                "hostScore" to hostScore,
-                "guestScore" to guestScore,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (isHost) {
+                payload["hostScore"] = newScore.coerceAtLeast(0L)
+                payload["hostRemovedIds"] = removedArrowIds.distinct().take(300)
+                payload["hostLastArrowId"] = lastArrowId
+            } else {
+                payload["guestScore"] = newScore.coerceAtLeast(0L)
+                payload["guestRemovedIds"] = removedArrowIds.distinct().take(300)
+                payload["guestLastArrowId"] = lastArrowId
+            }
             if (finishMatch) {
+                val finalHostScore = if (isHost) newScore else room.hostScore
+                val finalGuestScore = if (!isHost) newScore else room.guestScore
                 payload["status"] = "FINISHED"
                 val winner = when {
-                    hostScore > guestScore -> room.hostUid
-                    guestScore > hostScore -> room.guestUid
-                    else -> null
+                    finalHostScore > finalGuestScore -> room.hostUid
+                    finalGuestScore > finalHostScore -> room.guestUid
+                    else -> uid
                 }
                 if (winner != null) payload["winnerUid"] = winner
             }

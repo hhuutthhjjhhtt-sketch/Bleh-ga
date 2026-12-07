@@ -247,6 +247,7 @@ fun SwipeArrowAppRoot() {
                     AppScreen.PLAY_MATCH_SETUP -> {
                         MatchSetupScreen(
                             strings = strings,
+                            myUserId = prof?.userId.orEmpty(),
                             selectedDifficulty = selectedDifficulty,
                             selectedLevel = selectedMatchLevel,
                             openRooms = openMatchRooms,
@@ -288,7 +289,8 @@ fun SwipeArrowAppRoot() {
                                 room = activeOnlineRoom,
                                 allPlayers = allPlayers,
                                 customBadges = customBadges,
-                                onScoreDelta = viewModel::submitOnlineMatchSwipeScore,
+                                onSubmitMove = viewModel::submitOnlineMatchMove,
+                                onBlockedTap = viewModel::playOnlineBlockedFeedback,
                                 onBack = viewModel::leaveOnlineMatchRoom
                             )
                         }

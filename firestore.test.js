@@ -314,11 +314,21 @@ test("Match rooms allow host creation, guest join, and member score updates", as
     })
   );
 
-  // Member can update score
+  // Member can update their own score & removed arrow IDs
   await assertSucceeds(
     bobDb.collection("match_rooms").doc("room_1").update({
       guestScore: 420,
+      guestRemovedIds: [1, 3],
+      guestLastArrowId: 3,
       updatedAt: pastDate(200),
+    })
+  );
+
+  // Guest cannot modify host's screen state
+  await assertFails(
+    bobDb.collection("match_rooms").doc("room_1").update({
+      hostScore: 999,
+      updatedAt: pastDate(150),
     })
   );
 });

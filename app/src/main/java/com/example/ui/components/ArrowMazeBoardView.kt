@@ -69,6 +69,7 @@ fun ArrowMazeBoardView(
     slidingArrow: MazeArrow?,
     blockedArrowId: Int?,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
     onArrowTapOrSwipe: (MazeArrow) -> Unit
 ) {
     val skin = remember(skinId) { SkinCatalog.findById(skinId) }
@@ -121,14 +122,8 @@ fun ArrowMazeBoardView(
         }
     }
 
-    Box(
-        modifier = modifier
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(22.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-            .clipToBounds()
-            .padding(6.dp)
+    val inputMod = if (interactive) {
+        Modifier
             .pointerInput(board.arrows, board.gridSize) {
                 detectTapGestures { offset ->
                     val hit = findNearestArrow(offset, size.width.toFloat(), size.height.toFloat(), board)
@@ -158,6 +153,19 @@ fun ArrowMazeBoardView(
                     }
                 )
             }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+            .clipToBounds()
+            .padding(6.dp)
+            .then(inputMod)
             .testTag("arrow_maze_board")
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
